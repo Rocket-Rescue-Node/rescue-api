@@ -122,6 +122,11 @@ func (ar *apiRouter) GetLifetimeStats(w http.ResponseWriter, r *http.Request) er
 			Rocketpool: stats.UsersRocketpool,
 			Solo:       stats.UsersSolo,
 		},
+		Periods: PeriodStats{
+			Week:  PeriodUsage(stats.Periods.Week),
+			Month: PeriodUsage(stats.Periods.Month),
+			Year:  PeriodUsage(stats.Periods.Year),
+		},
 	}
 
 	return writeJSONResponse(w, http.StatusOK, resp, "")

@@ -91,9 +91,21 @@ type LifetimeStatsByType struct {
 	Solo       int64 `json:"solo"`
 }
 
+type PeriodUsage struct {
+	AccessGranted int64 `json:"accessGranted"`
+	Users         int64 `json:"users"`
+}
+
+type PeriodStats struct {
+	Week  PeriodUsage `json:"week"`
+	Month PeriodUsage `json:"month"`
+	Year  PeriodUsage `json:"year"`
+}
+
 type LifetimeStatsResponse struct {
 	AccessGranted LifetimeStatsByType `json:"accessGranted"`
 	Users         LifetimeStatsByType `json:"users"`
+	Periods       PeriodStats         `json:"periods"`
 }
 
 func validateJSONRequest(r *http.Request, req interface{}) error {

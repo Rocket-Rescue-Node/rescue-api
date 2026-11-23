@@ -146,6 +146,20 @@ type LifetimeStats struct {
 	AccessGrantedSolo       int64
 	UsersRocketpool         int64
 	UsersSolo               int64
+	Periods                 PeriodStats
+}
+
+// PeriodUsage contains usage totals (all operator types) over a rolling window.
+type PeriodUsage struct {
+	AccessGranted int64
+	Users         int64
+}
+
+// PeriodStats contains usage over rolling week/month/year windows.
+type PeriodStats struct {
+	Week  PeriodUsage
+	Month PeriodUsage
+	Year  PeriodUsage
 }
 
 func (s *Service) registerLifetimeMetrics() {
@@ -217,7 +231,12 @@ func (s *Service) GetLifetimeStats() (*LifetimeStats, error) {
 	if err != nil {
 		return nil, err
 	}
+	periods, err := s.getPeriodStats()
+	if err != nil {
+		return nil, err
+	}
 	return &LifetimeStats{
+		Periods:                 *periods,
 		AccessGrantedRocketpool: accessRP,
 		AccessGrantedSolo:       accessSolo,
 		UsersRocketpool:         usersRP,
@@ -232,6 +251,36 @@ func (s *Service) countCredentialEvents(ot pb.OperatorType) (int64, error) {
 		ot,
 	).Scan(&count)
 	return count, err
+}
+
+// getPeriodStats returns access-granted and distinct-user counts over the
+// last 7, 30 and 365 days.
+func (s *Service) getPeriodStats() (*PeriodStats, error) {
+	now := s.clock.Now()
+	week := now.AddDate(0, 0, -7).Unix()
+	month := now.AddDate(0, 0, -30).Unix()
+	year := now.AddDate(0, 0, -365).Unix()
+
+	var p PeriodStats
+	err := s.db.QueryRow(`
+		SELECT
+			COUNT(CASE WHEN timestamp >= ?1 THEN 1 END),
+			COUNT(DISTINCT CASE WHEN timestamp >= ?1 THEN node_id END),
+			COUNT(CASE WHEN timestamp >= ?2 THEN 1 END),
+			COUNT(DISTINCT CASE WHEN timestamp >= ?2 THEN node_id END),
+			COUNT(*),
+			COUNT(DISTINCT node_id)
+		FROM credential_events WHERE timestamp >= ?3;`,
+		week, month, year,
+	).Scan(
+		&p.Week.AccessGranted, &p.Week.Users,
+		&p.Month.AccessGranted, &p.Month.Users,
+		&p.Year.AccessGranted, &p.Year.Users,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
 }
 
 func (s *Service) countDistinctCredentialUsers(ot pb.OperatorType) (int64, error) {
