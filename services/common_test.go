@@ -47,8 +47,8 @@ func setupTestService(t *testing.T, clock clockwork.Clock) (*Service, error) {
 		return nil, err
 	}
 
-	nodes := models.NewNodeRegistry()
-	withdrawalAddresses := models.NewNodeRegistry()
+	nodes := models.NewNodeRegistry(NodeRegistryMaxAge)
+	withdrawalAddresses := models.NewNodeRegistry(NodeRegistryMaxAge)
 	config := &ServiceConfig{
 		DB:                   db,
 		CM:                   cm,
@@ -76,8 +76,7 @@ func createTestWithdrawalAddress(svc *Service, register bool) (*util.Wallet, err
 		return nil, err
 	}
 	if register {
-		svc.withdrawalAddresses.Add([]models.NodeID{*wallet.Address})
-		svc.withdrawalAddresses.LastUpdated = svc.clock.Now()
+		svc.withdrawalAddresses.Replace([]models.NodeID{*wallet.Address}, svc.clock.Now())
 	}
 	return wallet, nil
 }
@@ -89,8 +88,7 @@ func createTestNode(svc *Service, register bool) (*util.Wallet, error) {
 		return nil, err
 	}
 	if register {
-		svc.nodes.Add([]models.NodeID{*wallet.Address})
-		svc.nodes.LastUpdated = svc.clock.Now()
+		svc.nodes.Replace([]models.NodeID{*wallet.Address}, svc.clock.Now())
 	}
 	return wallet, nil
 }

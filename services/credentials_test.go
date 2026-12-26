@@ -11,6 +11,7 @@ import (
 
 	"github.com/Rocket-Rescue-Node/credentials"
 	"github.com/Rocket-Rescue-Node/credentials/pb"
+	"github.com/Rocket-Rescue-Node/rescue-api/models"
 	"github.com/Rocket-Rescue-Node/rescue-api/util"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/jonboulle/clockwork"
@@ -75,7 +76,7 @@ func TestCreateCredentialLifecycle(t *testing.T) {
 	// Advance the clock just before credsMinValidityWindow expires.
 	clock.Advance(AuthValidityWindow(pb.OperatorType_OT_ROCKETPOOL) - credsMinValidityWindow - 1*time.Second)
 	// Make sure that the node registry is considered up-to-date.
-	svc.nodes.LastUpdated = svc.clock.Now()
+	svc.nodes.Replace([]models.NodeID{*node.Address}, svc.clock.Now())
 	// Check that the credential c0 is reused, since it is still valid and
 	// within the minValidityWindow.
 	c0Reissued, err := createValidCredential(svc, node)
@@ -91,7 +92,7 @@ func TestCreateCredentialLifecycle(t *testing.T) {
 	// Advance the clock past minValidityWindow. This should cause a new credential
 	// to be created, even though the current one is still valid for a few days.
 	clock.Advance(2 * time.Second)
-	svc.nodes.LastUpdated = svc.clock.Now()
+	svc.nodes.Replace([]models.NodeID{*node.Address}, svc.clock.Now())
 	c1, err := createValidCredential(svc, node)
 	if err != nil {
 		t.Fatalf("Could not create credential: %v", err)
@@ -107,7 +108,7 @@ func TestCreateCredentialLifecycle(t *testing.T) {
 	prevCred := c1
 	for i := 2; i < int(quotas[pb.OperatorType_OT_ROCKETPOOL].count); i++ {
 		clock.Advance(AuthValidityWindow(pb.OperatorType_OT_ROCKETPOOL))
-		svc.nodes.LastUpdated = svc.clock.Now()
+		svc.nodes.Replace([]models.NodeID{*node.Address}, svc.clock.Now())
 		cred, err := createValidCredential(svc, node)
 		if err != nil {
 			t.Fatalf("Could not create credential: %v", err)
@@ -123,7 +124,7 @@ func TestCreateCredentialLifecycle(t *testing.T) {
 	// This should cause the credential to be reused, even though it is
 	// older than minValidityWindow, because we have exhausted credsQuota.
 	clock.Advance(AuthValidityWindow(pb.OperatorType_OT_ROCKETPOOL) - 1*time.Second)
-	svc.nodes.LastUpdated = svc.clock.Now()
+	svc.nodes.Replace([]models.NodeID{*node.Address}, svc.clock.Now())
 	cred, err := createValidCredential(svc, node)
 	if err != nil {
 		t.Fatalf("Could not create credential: %v", err)
@@ -136,7 +137,7 @@ func TestCreateCredentialLifecycle(t *testing.T) {
 	// At this point, the credential quota is exhausted.
 	// Make sure we cannot create more credentials.
 	clock.Advance(2 * time.Second)
-	svc.nodes.LastUpdated = svc.clock.Now()
+	svc.nodes.Replace([]models.NodeID{*node.Address}, svc.clock.Now())
 	_, err = createValidCredential(svc, node)
 	if !errors.Is(err, &AuthorizationError{}) {
 		t.Fatalf("Expected AuthorizationError, got %v", err)
@@ -148,7 +149,7 @@ func TestCreateCredentialLifecycle(t *testing.T) {
 	c0QuotaExpiry := time.Unix(c0.Credential.Timestamp, 0).Add(quotas[pb.OperatorType_OT_ROCKETPOOL].window)
 	clock.Advance(c0QuotaExpiry.Sub(clock.Now()))
 
-	svc.nodes.LastUpdated = svc.clock.Now()
+	svc.nodes.Replace([]models.NodeID{*node.Address}, svc.clock.Now())
 	cred, err = createValidCredential(svc, node)
 	if err != nil {
 		t.Fatalf("Could not create credential: %v", err)
@@ -285,12 +286,15 @@ func TestCreateCredentialConcurrent(t *testing.T) {
 	// Create nodes and add them to the node registry.
 	numNodes := 10000
 	nodes := make([]*util.Wallet, numNodes)
+	nodeIDs := make([]models.NodeID, numNodes)
 	for i := 0; i < numNodes; i++ {
-		nodes[i], err = createTestNode(svc, true)
+		nodes[i], err = createTestNode(svc, false)
 		if err != nil {
 			t.Fatalf("Could not create node: %v", err)
 		}
+		nodeIDs[i] = *nodes[i].Address
 	}
+	svc.nodes.Replace(nodeIDs, svc.clock.Now())
 
 	// Launch a few goroutines to create credentials concurrently.
 	var wg sync.WaitGroup

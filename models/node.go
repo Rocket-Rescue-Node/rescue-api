@@ -1,6 +1,7 @@
 package models
 
 import (
+	"errors"
 	"sync"
 	"time"
 
@@ -9,42 +10,54 @@ import (
 
 type NodeID = common.Address
 
-// NodeRegistry contains the currently known Rocket Pool nodes.
-// It is periodically updated by UpdateNodesTask.
+// ErrRegistryStale is returned by Has when the registry has not been refreshed within maxAge.
+var ErrRegistryStale = errors.New("registry is stale")
+
+// NodeRegistry contains a set of known Ethereum addresses refreshed periodically.
 type NodeRegistry struct {
-	registry    map[NodeID]interface{}
+	registry    map[NodeID]struct{}
 	lock        sync.RWMutex
-	LastUpdated time.Time
+	lastUpdated time.Time
+	maxAge      time.Duration
 }
 
-func NewNodeRegistry() *NodeRegistry {
+func NewNodeRegistry(maxAge time.Duration) *NodeRegistry {
 	return &NodeRegistry{
-		registry: make(map[NodeID]interface{}),
+		registry: make(map[NodeID]struct{}),
+		maxAge:   maxAge,
 	}
 }
 
-func (c *NodeRegistry) Add(ids []NodeID) {
+// Replace atomically swaps the registry contents and records updatedAt.
+func (c *NodeRegistry) Replace(ids []NodeID, updatedAt time.Time) {
+	next := make(map[NodeID]struct{}, len(ids))
+	for _, id := range ids {
+		next[id] = struct{}{}
+	}
 
 	c.lock.Lock()
 	defer c.lock.Unlock()
 
-	for _, id := range ids {
-		c.registry[id] = struct{}{}
-	}
+	c.registry = next
+	c.lastUpdated = updatedAt
 }
 
-func (c *NodeRegistry) Has(id NodeID) bool {
-
+// Has reports whether id is in the registry when lastUpdated is within maxAge of now.
+// It returns ErrRegistryStale if the registry has not been updated recently enough.
+func (c *NodeRegistry) Has(id NodeID, now time.Time) (bool, error) {
 	c.lock.RLock()
 	defer c.lock.RUnlock()
 
+	if c.lastUpdated.IsZero() || now.After(c.lastUpdated.Add(c.maxAge)) {
+		return false, ErrRegistryStale
+	}
 	_, ok := c.registry[id]
-	return ok
+	return ok, nil
 }
 
-func (c *NodeRegistry) Reset() {
-	c.lock.Lock()
-	defer c.lock.Unlock()
+func (c *NodeRegistry) LastUpdated() time.Time {
+	c.lock.RLock()
+	defer c.lock.RUnlock()
 
-	c.registry = make(map[NodeID]interface{})
+	return c.lastUpdated
 }
