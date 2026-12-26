@@ -2,6 +2,7 @@ package services
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,7 +28,7 @@ func createValidCredential(svc *Service, node *util.Wallet) (*credentials.Authen
 		return nil, fmt.Errorf("Could not sign message: %v", err)
 	}
 	// Create credential.
-	cred, err := svc.CreateCredentialWithRetry(msg, sig, *node.Address, pb.OperatorType_OT_ROCKETPOOL)
+	cred, err := svc.CreateCredentialWithRetry(context.Background(), msg, sig, *node.Address, pb.OperatorType_OT_ROCKETPOOL)
 	if err != nil {
 		return nil, err
 	}
@@ -200,9 +201,9 @@ func TestCreateCredentialRequests(t *testing.T) {
 		t.Fatalf("Could not sign message: %v", err)
 	}
 
-	// Invalid signature.
-	invalidSig := []byte{0xff, 0xff, 0xff, 0xff}
-	copy(invalidSig[4:], sig[4:])
+	// Invalid signature (65 bytes, corrupted R).
+	invalidSig := bytes.Clone(sig)
+	invalidSig[0] ^= 0xff
 
 	// Malformed timestamp.
 	badMsg := []byte("Rescue Node [TIME]")
@@ -211,15 +212,15 @@ func TestCreateCredentialRequests(t *testing.T) {
 		t.Fatalf("Could not sign message: %v", err)
 	}
 
-	// Expired timestamp.
-	oldMsg := []byte("Rescue Node 0")
+	// Expired timestamp (valid 10-digit Unix timestamp, older than 15m).
+	oldMsg := []byte(fmt.Sprintf("Rescue Node %d", time.Now().Add(-credsRequestMaxAge-5*time.Second).Unix()))
 	oldMsgSig, err := node.Sign(oldMsg)
 	if err != nil {
 		t.Fatalf("Could not sign message: %v", err)
 	}
 
-	// Future timestamp.
-	futureMsg := []byte("Rescue Node 13569465600")
+	// Future timestamp (valid 10-digit Unix timestamp, further than 15m ahead).
+	futureMsg := []byte(fmt.Sprintf("Rescue Node %d", time.Now().Add(credsRequestMaxAge+5*time.Second).Unix()))
 	futureMsgSig, err := node.Sign(futureMsg)
 	if err != nil {
 		t.Fatalf("Could not sign message: %v", err)
@@ -252,8 +253,8 @@ func TestCreateCredentialRequests(t *testing.T) {
 		{"malformed_signature", msg, []byte("invalid"), *node.Address, pb.OperatorType_OT_ROCKETPOOL, &AuthenticationError{}},
 		{"invalid_signature", msg, invalidSig, *node.Address, pb.OperatorType_OT_ROCKETPOOL, &AuthenticationError{}},
 		{"malformed_message", badMsg, badMsgSig, *node.Address, pb.OperatorType_OT_ROCKETPOOL, &ValidationError{}},
-		{"expired_timestamp", oldMsg, oldMsgSig, *node.Address, pb.OperatorType_OT_ROCKETPOOL, &ValidationError{}},
-		{"future_timestamp", futureMsg, futureMsgSig, *node.Address, pb.OperatorType_OT_ROCKETPOOL, &ValidationError{}},
+		{"expired_timestamp", oldMsg, oldMsgSig, *node.Address, pb.OperatorType_OT_ROCKETPOOL, &AuthenticationError{}},
+		{"future_timestamp", futureMsg, futureMsgSig, *node.Address, pb.OperatorType_OT_ROCKETPOOL, &AuthenticationError{}},
 		{"empty_message", []byte{}, sig, *node.Address, pb.OperatorType_OT_ROCKETPOOL, &ValidationError{}},
 		{"empty_signature", msg, []byte{}, *node.Address, pb.OperatorType_OT_ROCKETPOOL, &AuthenticationError{}},
 		{"unknown_node", otherMsg, otherSig, *otherNode.Address, pb.OperatorType_OT_ROCKETPOOL, &AuthorizationError{}},
@@ -262,7 +263,7 @@ func TestCreateCredentialRequests(t *testing.T) {
 
 	for _, d := range data {
 		t.Run(d.name, func(t *testing.T) {
-			_, err := svc.CreateCredentialWithRetry(d.msg, d.sig, d.adr, d.ot)
+			_, err := svc.CreateCredentialWithRetry(t.Context(), d.msg, d.sig, d.adr, d.ot)
 			if !errors.Is(err, d.err) {
 				t.Fatalf("Expected error %v, got %v", d.err, err)
 			}
@@ -314,7 +315,7 @@ func TestCreateCredentialConcurrent(t *testing.T) {
 				errChan <- err
 				return
 			}
-			_, err = svc.CreateCredentialWithRetry(msg, sig, *nodes[i].Address, pb.OperatorType_OT_ROCKETPOOL)
+			_, err = svc.CreateCredentialWithRetry(t.Context(), msg, sig, *nodes[i].Address, pb.OperatorType_OT_ROCKETPOOL)
 			if err != nil {
 				t.Errorf("Could not create credential %d: %v", i, err)
 				errChan <- err
