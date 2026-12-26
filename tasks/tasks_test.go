@@ -13,7 +13,7 @@ import (
 )
 
 func registryHas(reg *models.NodeRegistry, id models.NodeID) bool {
-	ok, err := reg.Has(id, time.Now())
+	ok, err := reg.Has(id)
 	return err == nil && ok
 }
 
@@ -130,8 +130,8 @@ func TestUpdateTasksRetryAndRecovery(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				reg := models.NewNodeRegistry(time.Hour)
-				initialTS := time.Now()
-				reg.Replace([]models.NodeID{a}, initialTS)
+				reg.Replace([]models.NodeID{a})
+				initialTS := reg.LastUpdated()
 
 				var calls atomic.Int32
 				stop := tc.run(reg, func() ([][]byte, error) {

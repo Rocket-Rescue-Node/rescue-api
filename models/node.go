@@ -28,8 +28,8 @@ func NewNodeRegistry(maxAge time.Duration) *NodeRegistry {
 	}
 }
 
-// Replace atomically swaps the registry contents and records updatedAt.
-func (c *NodeRegistry) Replace(ids []NodeID, updatedAt time.Time) {
+// Replace atomically swaps the registry contents and updates lastUpdated.
+func (c *NodeRegistry) Replace(ids []NodeID) {
 	next := make(map[NodeID]struct{}, len(ids))
 	for _, id := range ids {
 		next[id] = struct{}{}
@@ -39,16 +39,16 @@ func (c *NodeRegistry) Replace(ids []NodeID, updatedAt time.Time) {
 	defer c.lock.Unlock()
 
 	c.registry = next
-	c.lastUpdated = updatedAt
+	c.lastUpdated = time.Now()
 }
 
-// Has reports whether id is in the registry when lastUpdated is within maxAge of now.
+// Has reports whether id is in the registry when lastUpdated is within maxAge.
 // It returns ErrRegistryStale if the registry has not been updated recently enough.
-func (c *NodeRegistry) Has(id NodeID, now time.Time) (bool, error) {
+func (c *NodeRegistry) Has(id NodeID) (bool, error) {
 	c.lock.RLock()
 	defer c.lock.RUnlock()
 
-	if c.lastUpdated.IsZero() || now.After(c.lastUpdated.Add(c.maxAge)) {
+	if c.lastUpdated.IsZero() || time.Since(c.lastUpdated) > c.maxAge {
 		return false, ErrRegistryStale
 	}
 	_, ok := c.registry[id]

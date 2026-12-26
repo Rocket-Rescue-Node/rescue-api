@@ -8,12 +8,11 @@ import (
 	"github.com/Rocket-Rescue-Node/rescue-api/models"
 	"github.com/Rocket-Rescue-Node/rescue-api/util"
 	"github.com/Rocket-Rescue-Node/rescue-proxy/metrics"
-	"github.com/jonboulle/clockwork"
 	"go.uber.org/zap"
 )
 
 // Create a new service using an in-memory database.
-func setupTestService(t *testing.T, clock clockwork.Clock) (*Service, error) {
+func setupTestService(t *testing.T) (*Service, error) {
 	var err error
 
 	// Workaround for "no such table" errors.
@@ -35,6 +34,7 @@ func setupTestService(t *testing.T, clock clockwork.Clock) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	t.Cleanup(func() { _ = db.Close() })
 	db.SetMaxIdleConns(10)
 	db.SetConnMaxLifetime(0)
 
@@ -55,7 +55,6 @@ func setupTestService(t *testing.T, clock clockwork.Clock) (*Service, error) {
 		Nodes:                nodes,
 		WithdrawalAddresses:  withdrawalAddresses,
 		Logger:               logger,
-		Clock:                clock,
 		EnableSoloValidators: true,
 	}
 
@@ -63,9 +62,7 @@ func setupTestService(t *testing.T, clock clockwork.Clock) (*Service, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		metrics.Deinit()
-	})
+	t.Cleanup(metrics.Deinit)
 	return NewService(config), nil
 }
 
@@ -76,7 +73,7 @@ func createTestWithdrawalAddress(svc *Service, register bool) (*util.Wallet, err
 		return nil, err
 	}
 	if register {
-		svc.withdrawalAddresses.Replace([]models.NodeID{*wallet.Address}, svc.clock.Now())
+		svc.withdrawalAddresses.Replace([]models.NodeID{*wallet.Address})
 	}
 	return wallet, nil
 }
@@ -88,7 +85,7 @@ func createTestNode(svc *Service, register bool) (*util.Wallet, error) {
 		return nil, err
 	}
 	if register {
-		svc.nodes.Replace([]models.NodeID{*wallet.Address}, svc.clock.Now())
+		svc.nodes.Replace([]models.NodeID{*wallet.Address})
 	}
 	return wallet, nil
 }

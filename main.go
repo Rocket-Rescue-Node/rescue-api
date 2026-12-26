@@ -18,7 +18,6 @@ import (
 	"github.com/Rocket-Rescue-Node/rescue-api/services"
 	"github.com/Rocket-Rescue-Node/rescue-api/tasks"
 	"github.com/Rocket-Rescue-Node/rescue-proxy/metrics"
-	"github.com/jonboulle/clockwork"
 
 	"go.uber.org/zap"
 )
@@ -108,9 +107,6 @@ func main() {
 	)
 	go updateWithdrawalAddresses.Run()
 
-	// Clock
-	clock := clockwork.NewRealClock()
-
 	// Services contain the business logic and are used by the API handlers.
 	// Only CreateCredential is implemented for now.
 	svcCfg := &services.ServiceConfig{
@@ -119,7 +115,6 @@ func main() {
 		Nodes:                nodes,
 		WithdrawalAddresses:  withdrawalAddresses,
 		Logger:               logger,
-		Clock:                clock,
 		EnableSoloValidators: cfg.EnableSoloValidators,
 
 		RescueProxyAddr:       cfg.RescueProxyAPIAddr,

@@ -17,7 +17,6 @@ import (
 	"github.com/Rocket-Rescue-Node/rescue-proxy/metrics"
 	"github.com/ethereum/go-ethereum/accounts"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/jonboulle/clockwork"
 	"go.uber.org/zap"
 )
 
@@ -72,7 +71,6 @@ type ServiceConfig struct {
 	Nodes                *models.NodeRegistry
 	WithdrawalAddresses  *models.NodeRegistry
 	Logger               *zap.Logger
-	Clock                clockwork.Clock
 	EnableSoloValidators bool
 
 	RescueProxyAddr       string
@@ -103,8 +101,6 @@ type Service struct {
 	m      *metrics.MetricsRegistry
 	logger *zap.Logger
 
-	clock clockwork.Clock
-
 	enableSoloValidators bool
 
 	rescueProxyClient *external.RescueProxyAPIClient
@@ -119,7 +115,6 @@ func NewService(config *ServiceConfig) *Service {
 		withdrawalAddresses:  config.WithdrawalAddresses,
 		credRequestRegexp:    re,
 		logger:               config.Logger,
-		clock:                config.Clock,
 		enableSoloValidators: config.EnableSoloValidators,
 		rescueProxyClient: external.NewRescueProxyAPIClient(
 			config.Logger,
@@ -257,7 +252,7 @@ func (s *Service) countCredentialEvents(ot pb.OperatorType) (int64, error) {
 // getPeriodStats returns access-granted and distinct-user counts over the
 // last 7, 30 and 365 days.
 func (s *Service) getPeriodStats() (*PeriodStats, error) {
-	now := s.clock.Now()
+	now := time.Now()
 	week := now.AddDate(0, 0, -7).Unix()
 	month := now.AddDate(0, 0, -30).Unix()
 	year := now.AddDate(0, 0, -365).Unix()
@@ -390,7 +385,7 @@ func (s *Service) prepareStatements() error {
 
 // isNodeRegistered checks if a Node is registered on the Rocket Pool network.
 func (s *Service) isNodeRegistered(nodeID *models.NodeID) bool {
-	present, err := s.nodes.Has(*nodeID, s.clock.Now())
+	present, err := s.nodes.Has(*nodeID)
 	if errors.Is(err, models.ErrRegistryStale) {
 		s.logger.Error("Node registry is too old, refusing access to node",
 			zap.String("nodeID", nodeID.Hex()))
@@ -402,7 +397,7 @@ func (s *Service) isNodeRegistered(nodeID *models.NodeID) bool {
 
 // isWithdrawalAddress checks if an address is the withdrawal credential for at least one active validator.
 func (s *Service) isWithdrawalAddress(nodeID *models.NodeID) bool {
-	present, err := s.withdrawalAddresses.Has(*nodeID, s.clock.Now())
+	present, err := s.withdrawalAddresses.Has(*nodeID)
 	if errors.Is(err, models.ErrRegistryStale) {
 		s.logger.Error("Withdrawal Address registry is too old, refusing access to user",
 			zap.String("withdrawal_address", nodeID.Hex()))
@@ -439,12 +434,12 @@ func (s *Service) checkRequestAge(msg *[]byte) error {
 		return &ValidationError{"invalid timestamp"}
 	}
 	ts := time.Unix(tsSecs, 0)
-	if s.clock.Since(ts) > credsRequestMaxAge {
+	if time.Since(ts) > credsRequestMaxAge {
 		s.m.Counter("timestamp_too_old").Inc()
 		return &AuthenticationError{"timestamp is too old"}
 	}
 
-	if s.clock.Until(ts) > credsRequestMaxAge {
+	if time.Until(ts) > credsRequestMaxAge {
 		s.m.Counter("timestamp_too_old").Inc() // Too lazy to update metric name, please don't change it
 		return &AuthenticationError{"timestamp is from too far in the future"}
 	}

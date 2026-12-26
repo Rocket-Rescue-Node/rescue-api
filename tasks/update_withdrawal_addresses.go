@@ -1,8 +1,6 @@
 package tasks
 
 import (
-	"time"
-
 	"github.com/Rocket-Rescue-Node/rescue-api/external"
 	"github.com/Rocket-Rescue-Node/rescue-api/models"
 	"go.uber.org/zap"
@@ -58,7 +56,7 @@ func (t *UpdateWithdrawalAddressesTask) updateUsingRescueProxy() error {
 		t.logger.Warn("Ignoring empty withdrawal address list from rescue-proxy")
 		return errEmptyRegistrySnapshot
 	}
-	t.withdrawalAddresses.Replace(newList, time.Now())
+	t.withdrawalAddresses.Replace(newList)
 
 	t.logger.Info("Withdrawal Address registry successfully updated")
 
