@@ -13,7 +13,7 @@ machine for development and testing purposes.
 
 ### Requirements
 
-  * [Go](https://golang.org/doc/install) 1.19 or higher
+  * [Go](https://golang.org/doc/install) 1.27 or higher (with CGO enabled and a C compiler for SQLite)
   * [GNU Make](https://www.gnu.org/software/make/)
 
 ### Build
