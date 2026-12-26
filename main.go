@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/Rocket-Rescue-Node/credentials"
 	"github.com/Rocket-Rescue-Node/rescue-api/api"
@@ -31,8 +33,7 @@ func waitForTermination() {
 	<-c
 
 	// Allow subsequent termination signals to quickly shut down by removing the trap.
-	signal.Reset()
-	close(c)
+	signal.Stop(c)
 }
 
 var logger *zap.Logger
@@ -145,39 +146,64 @@ func main() {
 
 	// Spin up the HTTP server on a different goroutine, since it blocks.
 	server := http.Server{
-		Handler: router,
+		Handler:           router,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 	metricsServer := http.Server{
-		Handler: metricsHandler,
+		Handler:           metricsHandler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 	var serverWaitGroup sync.WaitGroup
-	serverWaitGroup.Add(2)
-	go func() {
+	serverWaitGroup.Go(func() {
 		logger.Info("Starting HTTP server", zap.String("url", cfg.ListenAddr))
-		if err := server.Serve(listener); err != nil {
+		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("HTTP server stopped", zap.Error(err))
 		}
-		serverWaitGroup.Done()
-	}()
-	go func() {
+	})
+	serverWaitGroup.Go(func() {
 		logger.Info("Starting metrics HTTP server", zap.String("url", cfg.MetricsAddr))
-		if err := metricsServer.Serve(metricsListener); err != nil {
+		if err := metricsServer.Serve(metricsListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("metrics HTTP server stopped", zap.Error(err))
 		}
-		serverWaitGroup.Done()
-	}()
+	})
 
 	waitForTermination()
 
-	// Shut down gracefully
+	// Shut down both HTTP servers concurrently within a shared deadline.
 	logger.Info("Received termination signal, shutting down...")
-	_ = server.Shutdown(context.Background())
-	listener.Close()
-	_ = metricsServer.Shutdown(context.Background())
-	metricsListener.Close()
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer shutdownCancel()
 
-	// Wait for the listener/server to exit
+	var apiShutdownErr, metricsShutdownErr error
+	var shutdownWG sync.WaitGroup
+	shutdownWG.Go(func() { apiShutdownErr = server.Shutdown(shutdownCtx) })
+	shutdownWG.Go(func() { metricsShutdownErr = metricsServer.Shutdown(shutdownCtx) })
+	shutdownWG.Wait()
+
+	if apiShutdownErr != nil {
+		logger.Error("Error shutting down HTTP server", zap.Error(apiShutdownErr))
+		_ = server.Close()
+	}
+	if metricsShutdownErr != nil {
+		logger.Error("Error shutting down metrics HTTP server", zap.Error(metricsShutdownErr))
+		_ = metricsServer.Close()
+	}
+
+	// Wait for Serve loops to exit.
 	serverWaitGroup.Wait()
+
+	// Only tear down shared service/DB state after all active handlers have drained.
+	if apiShutdownErr != nil || metricsShutdownErr != nil {
+		logger.Error("HTTP shutdown failed; skipping shared state teardown")
+		_ = logger.Sync()
+		os.Exit(1)
+	}
 
 	// Shut down the service layer
 	svc.Deinit()

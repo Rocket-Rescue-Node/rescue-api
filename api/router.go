@@ -1,12 +1,14 @@
 package api
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/Rocket-Rescue-Node/rescue-api/services"
-	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/gorilla/mux"
 	"github.com/rs/cors"
 	"go.uber.org/zap"
@@ -25,11 +27,13 @@ func (ar *apiRouter) readJSONRequest(r *http.Request) (*CreateCredentialRequest,
 		return nil, err
 	}
 
-	ar.logger.Info("Got valid request",
+	sigHash := sha256.Sum256(out.Sig)
+	ar.logger.Info("Decoded request",
+		zap.String("method", r.Method),
 		zap.String("endpoint", r.URL.Path),
 		zap.String("address", out.Address.Hex()),
 		zap.String("msg", string(out.Msg)),
-		zap.String("sig", hexutil.Encode(out.Sig)),
+		zap.String("sig_sha256", hex.EncodeToString(sigHash[:8])),
 		zap.String("version", out.Version),
 		zap.Int("operator_type", int(out.operatorType)),
 	)
@@ -96,7 +100,7 @@ func (ar *apiRouter) GetOperatorInfo(w http.ResponseWriter, r *http.Request) err
 	// Get operator quota settings
 	quotaSettings, err := services.GetQuotaJSON(req.operatorType)
 	if err != nil {
-		return err
+		return writeJSONError(w, err)
 	}
 
 	resp := OperatorInfoResponse{
@@ -155,35 +159,50 @@ func MaxBytesReaderMiddleware(next http.Handler) http.Handler {
 }
 
 func NewAPIRouter(path string, svc *services.Service, origins []string, logger *zap.Logger) *mux.Router {
-	// Create router.
-	ah := &apiRouter{
-		svc,
-		logger,
-	}
+	ah := &apiRouter{svc, logger}
 	r := mux.NewRouter()
-	sr := r.PathPrefix(path).Subrouter()
+	r.Use(MaxBytesReaderMiddleware)
 
-	// Enforce request byte limits
-	sr.Use(MaxBytesReaderMiddleware)
+	basePath := strings.TrimRight(path, "/")
+	debug := logger.Level() == zap.DebugLevel
 
-	// Register handlers.
-	allowedMethods := []string{"GET", "POST", "OPTIONS"}
-	sr.HandleFunc("/credentials", ah.wrapHandler(ah.CreateCredential)).Methods(allowedMethods...)
-	sr.HandleFunc("/credentials/", ah.wrapHandler(ah.CreateCredential)).Methods(allowedMethods...)
-	sr.HandleFunc("/info", ah.wrapHandler(ah.GetOperatorInfo)).Methods(allowedMethods...)
-	sr.HandleFunc("/info/", ah.wrapHandler(ah.GetOperatorInfo)).Methods(allowedMethods...)
-	sr.HandleFunc("/stats", ah.wrapHandler(ah.GetLifetimeStats)).Methods(allowedMethods...)
-	sr.HandleFunc("/stats/", ah.wrapHandler(ah.GetLifetimeStats)).Methods(allowedMethods...)
+	register := func(suffix string, noStore bool, h http.HandlerFunc, methods ...string) {
+		allowHeader := strings.Join(slices.Concat(methods, []string{http.MethodOptions}), ", ")
+		ch := cors.New(cors.Options{
+			AllowedOrigins:   origins,
+			AllowedMethods:   methods,
+			ExposedHeaders:   []string{"Accept", "Content-Type"},
+			AllowCredentials: false,
+			Debug:            debug,
+		})
+		dispatch := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.Method == http.MethodOptions {
+				w.Header().Set("Allow", allowHeader)
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			if !slices.Contains(methods, req.Method) {
+				w.Header().Set("Allow", allowHeader)
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			h(w, req)
+		})
+		handler := ch.Handler(dispatch)
+		if noStore {
+			inner := handler
+			handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				w.Header().Set("Cache-Control", "no-store")
+				inner.ServeHTTP(w, req)
+			})
+		}
+		r.Handle(basePath+suffix, handler)
+		r.Handle(basePath+suffix+"/", handler)
+	}
 
-	// CORS support.
-	ch := cors.New(cors.Options{
-		AllowedOrigins:   origins,
-		AllowedMethods:   allowedMethods,
-		ExposedHeaders:   []string{"Accept", "Content-Type"},
-		AllowCredentials: false,
-		Debug:            logger.Level() == zap.DebugLevel,
-	})
-	sr.Use(ch.Handler)
+	register("/credentials", true, ah.wrapHandler(ah.CreateCredential), http.MethodPost)
+	register("/info", true, ah.wrapHandler(ah.GetOperatorInfo), http.MethodGet, http.MethodPost)
+	register("/stats", false, ah.wrapHandler(ah.GetLifetimeStats), http.MethodGet)
 
 	return r
 }
