@@ -1,6 +1,8 @@
 package tasks
 
 import (
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/Rocket-Rescue-Node/rescue-api/external"
@@ -8,6 +10,43 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"go.uber.org/zap"
 )
+
+const (
+	taskInitialDelay    = 1 * time.Second
+	taskRetryInterval   = 30 * time.Second
+	taskRefreshInterval = 5 * time.Minute
+)
+
+var errEmptyRegistrySnapshot = errors.New("empty registry snapshot from rescue-proxy")
+
+func runRefreshLoop(done <-chan bool, update func() error, onStop func()) {
+	ticker := time.NewTicker(taskInitialDelay)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			onStop()
+			return
+		case <-ticker.C:
+			if err := update(); err != nil {
+				ticker.Reset(taskRetryInterval)
+				continue
+			}
+			ticker.Reset(taskRefreshInterval)
+		}
+	}
+}
+
+func parseAddresses(raw [][]byte) ([]models.NodeID, error) {
+	out := make([]models.NodeID, 0, len(raw))
+	for i, b := range raw {
+		if len(b) != common.AddressLength {
+			return nil, fmt.Errorf("invalid address length at index %d: got %d, want %d", i, len(b), common.AddressLength)
+		}
+		out = append(out, common.BytesToAddress(b))
+	}
+	return out, nil
+}
 
 // UpdateNodesTask periodically updates the registry of known Rocket Pool nodes.
 // It uses the Rescue Proxy to retrieve the list of nodes.
@@ -17,6 +56,8 @@ type UpdateNodesTask struct {
 	done            chan bool
 	secureGRPC      bool
 	logger          *zap.Logger
+
+	fetchNodes func() ([][]byte, error)
 }
 
 func NewUpdateNodesTask(
@@ -25,13 +66,19 @@ func NewUpdateNodesTask(
 	secureGRPC bool,
 	logger *zap.Logger,
 ) *UpdateNodesTask {
-	return &UpdateNodesTask{
-		proxy,
-		nodes,
-		make(chan bool),
-		secureGRPC,
-		logger,
+	t := &UpdateNodesTask{
+		rescueProxyAddr: proxy,
+		nodes:           nodes,
+		done:            make(chan bool),
+		secureGRPC:      secureGRPC,
+		logger:          logger,
 	}
+	t.fetchNodes = func() ([][]byte, error) {
+		client := external.NewRescueProxyAPIClient(t.logger, t.rescueProxyAddr, t.secureGRPC)
+		defer client.Close()
+		return client.GetRocketPoolNodes()
+	}
+	return t
 }
 
 // updateUsingRescueProxy updates the node registry using the Rescue Proxy API.
@@ -39,18 +86,21 @@ func (t *UpdateNodesTask) updateUsingRescueProxy() error {
 	src := "rescue-proxy"
 	t.logger.Info("Updating Rocket Pool node registry...", zap.String("source", src))
 
-	rescueProxyAPI := external.NewRescueProxyAPIClient(t.logger, t.rescueProxyAddr, t.secureGRPC)
-	defer rescueProxyAPI.Close()
-	nodes, err := rescueProxyAPI.GetRocketPoolNodes()
+	nodes, err := t.fetchNodes()
 	if err != nil {
 		t.logger.Warn("Failed to update node registry", zap.String("source", src), zap.Error(err))
 		return err
 	}
-	newList := make([]models.NodeID, 0, len(nodes))
-	for _, n := range nodes {
-		newList = append(newList, common.BytesToAddress(n))
+	newList, err := parseAddresses(nodes)
+	if err != nil {
+		t.logger.Warn("Invalid node address from rescue-proxy", zap.String("source", src), zap.Error(err))
+		return err
 	}
-	t.nodes.Add(newList)
+	if len(newList) == 0 {
+		t.logger.Warn("Ignoring empty node list from rescue-proxy", zap.String("source", src))
+		return errEmptyRegistrySnapshot
+	}
+	t.nodes.Replace(newList, time.Now())
 
 	t.logger.Info("Node registry successfully updated", zap.String("source", src))
 
@@ -58,24 +108,9 @@ func (t *UpdateNodesTask) updateUsingRescueProxy() error {
 }
 
 func (t *UpdateNodesTask) Run() {
-	ticker := time.NewTicker(time.Duration(1) * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-t.done:
-			t.logger.Info("Update nodes task stopped")
-			return
-		case <-ticker.C:
-			// Try to update using the Rescue Proxy API.
-			err := t.updateUsingRescueProxy()
-			if err != nil { // If sources fail, try again quickly.
-				ticker.Reset(time.Duration(30) * time.Second)
-			}
-			// Otherwise, wait longer
-			t.nodes.LastUpdated = time.Now()
-			ticker.Reset(time.Duration(300) * time.Second)
-		}
-	}
+	runRefreshLoop(t.done, t.updateUsingRescueProxy, func() {
+		t.logger.Info("Update nodes task stopped")
+	})
 }
 
 func (t *UpdateNodesTask) Stop() error {

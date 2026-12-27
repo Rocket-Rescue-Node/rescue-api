@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"regexp"
 	"time"
@@ -21,8 +22,8 @@ import (
 )
 
 const (
-	// The maximum age of the node registry before being considered outdated.
-	nodeRegistryMaxAge = 1 * time.Hour
+	// NodeRegistryMaxAge is the maximum age of a registry before it is considered stale.
+	NodeRegistryMaxAge = 1 * time.Hour
 )
 
 type ValidationError struct {
@@ -389,26 +390,26 @@ func (s *Service) prepareStatements() error {
 
 // isNodeRegistered checks if a Node is registered on the Rocket Pool network.
 func (s *Service) isNodeRegistered(nodeID *models.NodeID) bool {
-	// If the node registry is stale, all nodes are considered unregistered.
-	if s.clock.Now().After(s.nodes.LastUpdated.Add(nodeRegistryMaxAge)) {
+	present, err := s.nodes.Has(*nodeID, s.clock.Now())
+	if errors.Is(err, models.ErrRegistryStale) {
 		s.logger.Error("Node registry is too old, refusing access to node",
 			zap.String("nodeID", nodeID.Hex()))
 		s.m.Counter("old_node_registry").Inc()
 		return false
 	}
-	return s.nodes.Has(*nodeID)
+	return present
 }
 
 // isWithdrawalAddress checks if an address is the withdrawal credential for at least one active validator.
 func (s *Service) isWithdrawalAddress(nodeID *models.NodeID) bool {
-	// If the registry is stale, all nodes are considered invalid.
-	if s.clock.Now().After(s.withdrawalAddresses.LastUpdated.Add(nodeRegistryMaxAge)) {
+	present, err := s.withdrawalAddresses.Has(*nodeID, s.clock.Now())
+	if errors.Is(err, models.ErrRegistryStale) {
 		s.logger.Error("Withdrawal Address registry is too old, refusing access to user",
 			zap.String("withdrawal_address", nodeID.Hex()))
 		s.m.Counter("old_withdrawal_address_registry").Inc()
 		return false
 	}
-	return s.withdrawalAddresses.Has(*nodeID)
+	return present
 }
 
 // isNodeAuthorized checks if a Node is authorized to access a Resource.

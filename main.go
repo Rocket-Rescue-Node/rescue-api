@@ -89,7 +89,7 @@ func main() {
 	logger.Debug("Initialized credential manager", zap.String("primary id", cm.ID().String()))
 
 	// Background task to update the list of current Rocket Pool nodes.
-	nodes := models.NewNodeRegistry()
+	nodes := models.NewNodeRegistry(services.NodeRegistryMaxAge)
 	updateNodes := tasks.NewUpdateNodesTask(
 		cfg.RescueProxyAPIAddr,
 		nodes,
@@ -99,7 +99,7 @@ func main() {
 	go updateNodes.Run()
 
 	// Background task to update the list of withdrawal addresses.
-	withdrawalAddresses := models.NewNodeRegistry()
+	withdrawalAddresses := models.NewNodeRegistry(services.NodeRegistryMaxAge)
 	updateWithdrawalAddresses := tasks.NewUpdateWithdrawalAddressesTask(
 		cfg.RescueProxyAPIAddr,
 		withdrawalAddresses,

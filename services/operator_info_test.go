@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Rocket-Rescue-Node/credentials/pb"
+	"github.com/Rocket-Rescue-Node/rescue-api/models"
 	"github.com/Rocket-Rescue-Node/rescue-api/util"
 	"github.com/jonboulle/clockwork"
 )
@@ -81,7 +82,7 @@ func TestGetOperatorInfo(t *testing.T) {
 	// Advance the clock just before credsMinValidityWindow expires.
 	clock.Advance(AuthValidityWindow(pb.OperatorType_OT_ROCKETPOOL) - credsMinValidityWindow - 1*time.Second)
 	// Make sure that the node registry is considered up-to-date.
-	svc.nodes.LastUpdated = svc.clock.Now()
+	svc.nodes.Replace([]models.NodeID{*node.Address}, svc.clock.Now())
 	// Check that the reissued credential matches expected values
 	c1Reissued, err := createValidCredential(svc, node)
 	if err != nil {
@@ -97,7 +98,7 @@ func TestGetOperatorInfo(t *testing.T) {
 	prevInfo := i1
 	for i := 1; i < int(quotas[pb.OperatorType_OT_ROCKETPOOL].count); i++ {
 		clock.Advance(AuthValidityWindow(pb.OperatorType_OT_ROCKETPOOL))
-		svc.nodes.LastUpdated = svc.clock.Now()
+		svc.nodes.Replace([]models.NodeID{*node.Address}, svc.clock.Now())
 		_, err = createValidCredential(svc, node)
 		if err != nil {
 			t.Fatalf("Could not create credential: %v", err)
@@ -124,7 +125,7 @@ func TestGetOperatorInfo(t *testing.T) {
 	}
 	i2InfoQuotaExpiry := time.Unix(i2.CredentialEvents[len(i2.CredentialEvents)-1], 0).Add(quotas[pb.OperatorType_OT_ROCKETPOOL].window)
 	clock.Advance(i2InfoQuotaExpiry.Sub(clock.Now()))
-	svc.nodes.LastUpdated = svc.clock.Now()
+	svc.nodes.Replace([]models.NodeID{*node.Address}, svc.clock.Now())
 	i3, err := getOperatorInfo(svc, node)
 	if err != nil {
 		t.Fatalf("Could not get operator info: %v", err)

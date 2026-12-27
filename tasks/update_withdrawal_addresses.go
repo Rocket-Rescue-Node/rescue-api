@@ -5,18 +5,19 @@ import (
 
 	"github.com/Rocket-Rescue-Node/rescue-api/external"
 	"github.com/Rocket-Rescue-Node/rescue-api/models"
-	"github.com/ethereum/go-ethereum/common"
 	"go.uber.org/zap"
 )
 
-// UpdateWithdrawalAddressesTask periodically updates the registry of known validators' withdrawal addreses
-// It uses the Rescue Proxy APIsto retrieve the list of addresses.
+// UpdateWithdrawalAddressesTask refreshes eligible validator withdrawal addresses
+// from the Rescue Proxy API.
 type UpdateWithdrawalAddressesTask struct {
 	rescueProxyAddr     string
 	withdrawalAddresses *models.NodeRegistry
 	done                chan bool
 	secureGRPC          bool
 	logger              *zap.Logger
+
+	fetchAddresses func() ([][]byte, error)
 }
 
 func NewUpdateWithdrawalAddressesTask(
@@ -25,31 +26,39 @@ func NewUpdateWithdrawalAddressesTask(
 	secureGRPC bool,
 	logger *zap.Logger,
 ) *UpdateWithdrawalAddressesTask {
-	return &UpdateWithdrawalAddressesTask{
-		proxy,
-		withdrawalAddresses,
-		make(chan bool),
-		secureGRPC,
-		logger,
+	t := &UpdateWithdrawalAddressesTask{
+		rescueProxyAddr:     proxy,
+		withdrawalAddresses: withdrawalAddresses,
+		done:                make(chan bool),
+		secureGRPC:          secureGRPC,
+		logger:              logger,
 	}
+	t.fetchAddresses = func() ([][]byte, error) {
+		client := external.NewRescueProxyAPIClient(t.logger, t.rescueProxyAddr, t.secureGRPC)
+		defer client.Close()
+		return client.GetWithdrawalAddresses()
+	}
+	return t
 }
 
 func (t *UpdateWithdrawalAddressesTask) updateUsingRescueProxy() error {
 	t.logger.Info("Updating Withdrawal Address registry...")
 
-	rescueProxyAPI := external.NewRescueProxyAPIClient(t.logger, t.rescueProxyAddr, t.secureGRPC)
-	defer rescueProxyAPI.Close()
-	addresses, err := rescueProxyAPI.GetWithdrawalAddresses()
+	addresses, err := t.fetchAddresses()
 	if err != nil {
 		t.logger.Warn("Failed to update Withdrawal Address registry", zap.Error(err))
 		return err
 	}
-	newList := make([]models.NodeID, 0, len(addresses))
-	for _, n := range addresses {
-		newList = append(newList, common.BytesToAddress(n))
+	newList, err := parseAddresses(addresses)
+	if err != nil {
+		t.logger.Warn("Invalid withdrawal address from rescue-proxy", zap.Error(err))
+		return err
 	}
-	t.withdrawalAddresses.Reset()
-	t.withdrawalAddresses.Add(newList)
+	if len(newList) == 0 {
+		t.logger.Warn("Ignoring empty withdrawal address list from rescue-proxy")
+		return errEmptyRegistrySnapshot
+	}
+	t.withdrawalAddresses.Replace(newList, time.Now())
 
 	t.logger.Info("Withdrawal Address registry successfully updated")
 
@@ -57,26 +66,9 @@ func (t *UpdateWithdrawalAddressesTask) updateUsingRescueProxy() error {
 }
 
 func (t *UpdateWithdrawalAddressesTask) Run() {
-	ticker := time.NewTicker(time.Duration(1) * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-t.done:
-			t.logger.Info("Update withdrawal addresses task stopped")
-			return
-		case <-ticker.C:
-			// Update using the Rescue Proxy API.
-			err := t.updateUsingRescueProxy()
-			if err != nil {
-				// Try again soon
-				ticker.Reset(time.Duration(30) * time.Second)
-			}
-
-			// If we succeed, try again after a longer pause
-			ticker.Reset(time.Duration(300) * time.Second)
-			t.withdrawalAddresses.LastUpdated = time.Now()
-		}
-	}
+	runRefreshLoop(t.done, t.updateUsingRescueProxy, func() {
+		t.logger.Info("Update withdrawal addresses task stopped")
+	})
 }
 
 func (t *UpdateWithdrawalAddressesTask) Stop() error {
