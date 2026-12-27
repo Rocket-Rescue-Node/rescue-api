@@ -1,10 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"mime"
 	"net/http"
 	"strings"
@@ -17,8 +18,8 @@ import (
 )
 
 type response struct {
-	Data  interface{} `json:"data,omitempty"`
-	Error string      `json:"error,omitempty"`
+	Data  any    `json:"data,omitempty"`
+	Error string `json:"error,omitempty"`
 }
 
 type decodingError struct {
@@ -40,33 +41,32 @@ type CreateCredentialRequest struct {
 }
 
 func (c *CreateCredentialRequest) UnmarshalJSON(data []byte) error {
-	type Alias CreateCredentialRequest
-	aux := &struct {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return errors.New("request body must be a JSON object")
+	}
+
+	var aux struct {
 		Address string `json:"address"`
 		Msg     string `json:"msg"`
 		Sig     string `json:"sig"`
-
-		// Populates the `Version` field
-		*Alias
-	}{
-		Alias: (*Alias)(c),
+		Version string `json:"version"`
 	}
-
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := jsonv2.Unmarshal(trimmed, &aux, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return err
 	}
 
-	// Convert Address
+	if !common.IsHexAddress(aux.Address) {
+		return errors.New("invalid address hex")
+	}
 	c.Address = common.HexToAddress(aux.Address)
-
-	// Convert Msg
 	c.Msg = []byte(aux.Msg)
+	c.Version = aux.Version
 
-	// Convert Sig
 	var err error
 	c.Sig, err = hexutil.Decode(aux.Sig)
 	if err != nil {
-		return fmt.Errorf("invalid signature hex: %v", err)
+		return fmt.Errorf("invalid signature hex: %w", err)
 	}
 
 	return nil
@@ -108,8 +108,10 @@ type LifetimeStatsResponse struct {
 	Periods       PeriodStats         `json:"periods"`
 }
 
-func validateJSONRequest(r *http.Request, req interface{}) error {
-	var err error
+func validateJSONRequest(r *http.Request, req *CreateCredentialRequest) error {
+	if req == nil {
+		return &decodingError{status: http.StatusBadRequest, msg: "invalid request"}
+	}
 
 	contentType := r.Header.Get("Content-Type")
 	mediaType, _, err := mime.ParseMediaType(contentType)
@@ -118,10 +120,10 @@ func validateJSONRequest(r *http.Request, req interface{}) error {
 		return &decodingError{status: http.StatusUnsupportedMediaType, msg: msg}
 	}
 
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	err = dec.Decode(&req)
-	if err != nil || dec.Decode(&struct{}{}) != io.EOF {
+	if err := jsonv2.UnmarshalRead(r.Body, req); err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			return &decodingError{status: http.StatusRequestEntityTooLarge, msg: "request body too large"}
+		}
 		const msg = "invalid or multiple JSON objects in request body"
 		return &decodingError{status: http.StatusBadRequest, msg: msg}
 	}
@@ -129,13 +131,13 @@ func validateJSONRequest(r *http.Request, req interface{}) error {
 	// Check querystring for operator_type
 	operatorType, ok := r.URL.Query()["operator_type"]
 	if ok && len(operatorType) > 0 && strings.EqualFold(operatorType[0], "solo") {
-		req.(*CreateCredentialRequest).operatorType = credentials.OperatorType(pb.OperatorType_OT_SOLO)
+		req.operatorType = pb.OperatorType_OT_SOLO
 	}
 
 	return nil
 }
 
-func writeJSONResponse(w http.ResponseWriter, code int, data interface{}, err string) error {
+func writeJSONResponse(w http.ResponseWriter, code int, data any, err string) error {
 	resp, merr := json.Marshal(response{Data: data, Error: err})
 	if merr != nil {
 		return merr
@@ -147,10 +149,10 @@ func writeJSONResponse(w http.ResponseWriter, code int, data interface{}, err st
 }
 
 func writeJSONError(w http.ResponseWriter, err error) error {
-	var de *decodingError
-	switch {
-	case errors.As(err, &de):
+	if de, ok := errors.AsType[*decodingError](err); ok {
 		return writeJSONResponse(w, de.status, nil, de.msg)
+	}
+	switch {
 	case errors.Is(err, &services.ValidationError{}):
 		return writeJSONResponse(w, http.StatusBadRequest, nil, err.Error())
 	case errors.Is(err, &services.AuthenticationError{}):

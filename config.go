@@ -65,7 +65,7 @@ Use 'dd if=/dev/urandom bs=4 count=8 | base64' if you need to generate a new sec
 		return config{}, errors.New("invalid -hmac-secret, please see the usage output for how to create a valid secret")
 	}
 	if len(secret) < 32 {
-		return config{}, errors.New("base64 decoded secret with length %d is shorter than the required 32 bytes")
+		return config{}, fmt.Errorf("base64 decoded secret with length %d is shorter than the required 32 bytes", len(secret))
 	}
 
 	if _, _, err := net.SplitHostPort(*proxyAPIAddr); err != nil {
