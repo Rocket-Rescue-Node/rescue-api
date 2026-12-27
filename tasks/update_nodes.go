@@ -100,7 +100,7 @@ func (t *UpdateNodesTask) updateUsingRescueProxy() error {
 		t.logger.Warn("Ignoring empty node list from rescue-proxy", zap.String("source", src))
 		return errEmptyRegistrySnapshot
 	}
-	t.nodes.Replace(newList, time.Now())
+	t.nodes.Replace(newList)
 
 	t.logger.Info("Node registry successfully updated", zap.String("source", src))
 

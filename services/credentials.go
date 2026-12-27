@@ -135,7 +135,7 @@ func (s *Service) CreateCredentialWithRetry(msg []byte, sig []byte, expectedNode
 			zap.Int("retryMs", sleepFor),
 			zap.Error(err),
 		)
-		s.clock.Sleep(time.Duration(time.Duration(sleepFor) * time.Millisecond))
+		time.Sleep(time.Duration(sleepFor) * time.Millisecond)
 	}
 
 	if err != nil {
@@ -169,7 +169,7 @@ func (s *Service) CreateCredential(msg []byte, sig []byte, expectedNodeId common
 	// window. This is done to ensure that:
 	// - If a valid credential still exists, reissue it instead of creating a new one.
 	// - The node does not request more credentials than allowed.
-	now := s.clock.Now()
+	now := time.Now()
 	// The timestamp of the first event in the current window.
 	currentWindowStart := now.Add(-credsQuotaWindow(ot)).Unix()
 	gcs := tx.Stmt(s.getCredEventsStmt)

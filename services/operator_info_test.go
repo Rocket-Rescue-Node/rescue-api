@@ -3,12 +3,12 @@ package services
 import (
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Rocket-Rescue-Node/credentials/pb"
 	"github.com/Rocket-Rescue-Node/rescue-api/models"
 	"github.com/Rocket-Rescue-Node/rescue-api/util"
-	"github.com/jonboulle/clockwork"
 )
 
 func getOperatorInfo(svc *Service, node *util.Wallet) (*OperatorInfo, error) {
@@ -16,7 +16,7 @@ func getOperatorInfo(svc *Service, node *util.Wallet) (*OperatorInfo, error) {
 
 	// Generate message
 	var sig []byte
-	msg := []byte(fmt.Sprintf("Rescue Node %d", svc.clock.Now().Unix()))
+	msg := []byte(fmt.Sprintf("Rescue Node %d", time.Now().Unix()))
 	if sig, err = node.Sign(msg); err != nil {
 		return nil, fmt.Errorf("Could not sign message: %v", err)
 	}
@@ -31,11 +31,14 @@ func getOperatorInfo(svc *Service, node *util.Wallet) (*OperatorInfo, error) {
 }
 
 func TestGetOperatorInfo(t *testing.T) {
-	// Create a fake clock and set the validity window
-	clock := clockwork.NewFakeClockAt(time.Now())
+	synctest.Test(t, testGetOperatorInfo)
+}
 
-	// Create and initialize services
-	svc, err := setupTestService(t, clock)
+func testGetOperatorInfo(t *testing.T) {
+	// Advance past 2001 so Unix timestamps have 10 digits.
+	time.Sleep(25 * 365 * 24 * time.Hour)
+
+	svc, err := setupTestService(t)
 	if err != nil {
 		t.Fatalf("Could not create service: %v", err)
 	}
@@ -80,9 +83,9 @@ func TestGetOperatorInfo(t *testing.T) {
 	}
 
 	// Advance the clock just before credsMinValidityWindow expires.
-	clock.Advance(AuthValidityWindow(pb.OperatorType_OT_ROCKETPOOL) - credsMinValidityWindow - 1*time.Second)
+	time.Sleep(AuthValidityWindow(pb.OperatorType_OT_ROCKETPOOL) - credsMinValidityWindow - 1*time.Second)
 	// Make sure that the node registry is considered up-to-date.
-	svc.nodes.Replace([]models.NodeID{*node.Address}, svc.clock.Now())
+	svc.nodes.Replace([]models.NodeID{*node.Address})
 	// Check that the reissued credential matches expected values
 	c1Reissued, err := createValidCredential(svc, node)
 	if err != nil {
@@ -97,8 +100,8 @@ func TestGetOperatorInfo(t *testing.T) {
 	// by authValidityWindow each time, and making sure that new info is retrieved
 	prevInfo := i1
 	for i := 1; i < int(quotas[pb.OperatorType_OT_ROCKETPOOL].count); i++ {
-		clock.Advance(AuthValidityWindow(pb.OperatorType_OT_ROCKETPOOL))
-		svc.nodes.Replace([]models.NodeID{*node.Address}, svc.clock.Now())
+		time.Sleep(AuthValidityWindow(pb.OperatorType_OT_ROCKETPOOL))
+		svc.nodes.Replace([]models.NodeID{*node.Address})
 		_, err = createValidCredential(svc, node)
 		if err != nil {
 			t.Fatalf("Could not create credential: %v", err)
@@ -124,8 +127,8 @@ func TestGetOperatorInfo(t *testing.T) {
 		t.Fatalf("Started with incorrect cred count. Expected 4, got %d", len(i2.CredentialEvents))
 	}
 	i2InfoQuotaExpiry := time.Unix(i2.CredentialEvents[len(i2.CredentialEvents)-1], 0).Add(quotas[pb.OperatorType_OT_ROCKETPOOL].window)
-	clock.Advance(i2InfoQuotaExpiry.Sub(clock.Now()))
-	svc.nodes.Replace([]models.NodeID{*node.Address}, svc.clock.Now())
+	time.Sleep(time.Until(i2InfoQuotaExpiry))
+	svc.nodes.Replace([]models.NodeID{*node.Address})
 	i3, err := getOperatorInfo(svc, node)
 	if err != nil {
 		t.Fatalf("Could not get operator info: %v", err)

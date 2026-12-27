@@ -2,6 +2,7 @@ package services
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/Rocket-Rescue-Node/credentials"
 	"github.com/Rocket-Rescue-Node/rescue-api/models"
@@ -23,7 +24,7 @@ func (s *Service) GetOperatorInfo(msg []byte, sig []byte, expectedNodeId common.
 	}
 
 	// Query credentials issued for this nodeID in the current window.
-	now := s.clock.Now()
+	now := time.Now()
 	currentWindowStart := now.Add(-credsQuotaWindow(ot)).Unix()
 
 	rows, err := s.getCredEventTimestampsStmt.Query(nodeID.Bytes(), currentWindowStart, now.Unix(), models.CredentialIssued, ot)
