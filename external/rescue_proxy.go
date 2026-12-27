@@ -77,13 +77,13 @@ func (c *RescueProxyAPIClient) ensureConnection() (proxy.ApiClient, error) {
 	return c.client, nil
 }
 
-func (c *RescueProxyAPIClient) GetRocketPoolNodes() ([][]byte, error) {
+func (c *RescueProxyAPIClient) GetRocketPoolNodes(ctx context.Context) ([][]byte, error) {
 	client, err := c.ensureConnection()
 	if err != nil {
 		return nil, err
 	}
 	c.logger.Debug("requesting rp nodes")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	r, err := client.GetRocketPoolNodes(ctx, &proxy.RocketPoolNodesRequest{})
 	if err != nil {
@@ -92,13 +92,13 @@ func (c *RescueProxyAPIClient) GetRocketPoolNodes() ([][]byte, error) {
 	return r.GetNodeIds(), nil
 }
 
-func (c *RescueProxyAPIClient) GetWithdrawalAddresses() ([][]byte, error) {
+func (c *RescueProxyAPIClient) GetWithdrawalAddresses(ctx context.Context) ([][]byte, error) {
 	client, err := c.ensureConnection()
 	if err != nil {
 		return nil, err
 	}
 	c.logger.Debug("requesting solo validator withdrawal addresses")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	r, err := client.GetSoloValidators(ctx, &proxy.SoloValidatorsRequest{})
 	if err != nil {

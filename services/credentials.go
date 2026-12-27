@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -194,12 +195,7 @@ func (s *Service) createCredentialForNode(ctx context.Context, nodeID common.Add
 		return nil, err
 	}
 	if futureCount > 0 {
-		s.logger.Error("Future credential event detected; refusing issuance",
-			zap.String("nodeID", nodeID.Hex()),
-			zap.Int64("futureCount", futureCount),
-			zap.String("operatorType", ot.String()),
-		)
-		return nil, errors.New("future credential event detected")
+		return nil, fmt.Errorf("future credential event detected (node=%s operatorType=%s count=%d)", nodeID.Hex(), ot.String(), futureCount)
 	}
 
 	// Reissue the last credential if it's still valid, and

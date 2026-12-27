@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"regexp"
 	"time"
 
@@ -444,8 +445,7 @@ func (s *Service) isNodeAuthorized(ctx context.Context, tx *sql.Tx, nodeID *mode
 	}
 	var denied bool
 	if err := row.Scan(&denied); err != nil {
-		s.logger.Error("Failed to query database", zap.Error(err))
-		return false, err
+		return false, fmt.Errorf("query authorization rules: %w", err)
 	}
 	return !denied, nil
 }
@@ -519,11 +519,7 @@ func (s *Service) validateEIP1271(ctx context.Context, msg []byte, sig []byte, e
 	dataHash := common.BytesToHash(accounts.TextHash(msg))
 	valid, err := s.rescueProxyClient.ValidateEIP1271(ctx, &dataHash, &sig, &expectedNodeId)
 	if err != nil {
-		s.logger.Error("EIP-1271 signature validation RPC failed",
-			zap.String("address", expectedNodeId.Hex()),
-			zap.Error(err),
-		)
-		return err
+		return fmt.Errorf("validate EIP-1271 for %s: %w", expectedNodeId.Hex(), err)
 	}
 	if !valid {
 		s.m.Counter("failed_auth").Inc()

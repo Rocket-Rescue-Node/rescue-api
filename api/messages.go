@@ -148,18 +148,18 @@ func writeJSONResponse(w http.ResponseWriter, code int, data any, err string) er
 	return e
 }
 
-func writeJSONError(w http.ResponseWriter, err error) error {
+func errorResponse(err error) (int, string) {
 	if de, ok := errors.AsType[*decodingError](err); ok {
-		return writeJSONResponse(w, de.status, nil, de.msg)
+		return de.status, de.msg
 	}
 	switch {
 	case errors.Is(err, &services.ValidationError{}):
-		return writeJSONResponse(w, http.StatusBadRequest, nil, err.Error())
+		return http.StatusBadRequest, err.Error()
 	case errors.Is(err, &services.AuthenticationError{}):
-		return writeJSONResponse(w, http.StatusUnauthorized, nil, err.Error())
+		return http.StatusUnauthorized, err.Error()
 	case errors.Is(err, &services.AuthorizationError{}):
-		return writeJSONResponse(w, http.StatusForbidden, nil, err.Error())
+		return http.StatusForbidden, err.Error()
 	default:
-		return writeJSONResponse(w, http.StatusInternalServerError, nil, "internal server error")
+		return http.StatusInternalServerError, "internal server error"
 	}
 }
