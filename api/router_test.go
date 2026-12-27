@@ -1,6 +1,8 @@
 package api
 
 import (
+	jsonv2 "encoding/json/v2"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -74,8 +76,9 @@ func TestRequestValidationAndNoPanic(t *testing.T) {
 			rec := httptest.NewRecorder()
 			router.ServeHTTP(rec, req)
 
-			if rec.Code != tc.wantStatus || rec.Header().Get("Cache-Control") != "no-store" {
-				t.Fatalf("got status=%d Cache-Control=%q, want %d / no-store", rec.Code, rec.Header().Get("Cache-Control"), tc.wantStatus)
+			header := rec.Result().Header
+			if rec.Code != tc.wantStatus || header.Get("Cache-Control") != "no-store" {
+				t.Fatalf("got status=%d Cache-Control=%q, want %d / no-store", rec.Code, header.Get("Cache-Control"), tc.wantStatus)
 			}
 		})
 	}
@@ -89,15 +92,18 @@ func TestRouteMethodsAndOptions(t *testing.T) {
 		wantCode                           int
 	}{
 		{http.MethodGet, "/rescue/v1/credentials", "POST, OPTIONS", "no-store", http.StatusMethodNotAllowed},
-		{http.MethodOptions, "/rescue/v1/credentials", "POST, OPTIONS", "no-store", http.StatusNoContent},
+		{http.MethodOptions, "/rescue/v1/credentials/", "POST, OPTIONS", "no-store", http.StatusNoContent},
+		{http.MethodGet, "/rescue/v1/credentials/extra", "", "", http.StatusNotFound},
+		{http.MethodHead, "/rescue/v1/info", "GET, POST, OPTIONS", "no-store", http.StatusMethodNotAllowed},
 		{http.MethodPost, "/rescue/v1/stats", "GET, OPTIONS", "", http.StatusMethodNotAllowed},
 		{http.MethodGet, "/rescue/v1/stats", "", "", http.StatusOK},
 	} {
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
-		if rec.Code != tc.wantCode || rec.Header().Get("Allow") != tc.wantAllow || rec.Header().Get("Cache-Control") != tc.wantCache {
+		header := rec.Result().Header
+		if rec.Code != tc.wantCode || header.Get("Allow") != tc.wantAllow || header.Get("Cache-Control") != tc.wantCache {
 			t.Fatalf("%s %s: got (%d, Allow=%q, Cache=%q), want (%d, %q, %q)",
-				tc.method, tc.path, rec.Code, rec.Header().Get("Allow"), rec.Header().Get("Cache-Control"),
+				tc.method, tc.path, rec.Code, header.Get("Allow"), header.Get("Cache-Control"),
 				tc.wantCode, tc.wantAllow, tc.wantCache)
 		}
 	}
@@ -108,7 +114,24 @@ func TestRouteMethodsAndOptions(t *testing.T) {
 	req.Header.Set("Access-Control-Request-Method", http.MethodPost)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusNoContent || rec.Header().Get("Access-Control-Allow-Origin") != "http://localhost:8080" || rec.Header().Get("Cache-Control") != "no-store" {
-		t.Fatalf("preflight: code=%d allowOrigin=%q cache=%q", rec.Code, rec.Header().Get("Access-Control-Allow-Origin"), rec.Header().Get("Cache-Control"))
+	header := rec.Result().Header
+	if rec.Code != http.StatusNoContent || header.Get("Access-Control-Allow-Origin") != "http://localhost:8080" || header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("preflight: code=%d allowOrigin=%q cache=%q", rec.Code, header.Get("Access-Control-Allow-Origin"), header.Get("Cache-Control"))
+	}
+}
+
+func TestJSONHandlerInternalError(t *testing.T) {
+	ar := apiRouter{logger: zap.NewNop()}
+	h := ar.jsonHandler(func(*http.Request) (int, any, error) {
+		return http.StatusCreated, "partial result", errors.New("private detail")
+	})
+	rec := httptest.NewRecorder()
+	h(rec, httptest.NewRequest(http.MethodPost, "/", nil))
+	var body map[string]any
+	if err := jsonv2.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusInternalServerError || len(body) != 1 || body["error"] != "internal server error" {
+		t.Fatalf("got %d %s", rec.Code, rec.Body)
 	}
 }

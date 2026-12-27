@@ -6,7 +6,6 @@ require (
 	github.com/Rocket-Rescue-Node/credentials v0.0.0-20240224174210-626742fc699e
 	github.com/Rocket-Rescue-Node/rescue-proxy v1.2.3
 	github.com/ethereum/go-ethereum v1.17.0
-	github.com/gorilla/mux v1.8.1
 	github.com/mattn/go-sqlite3 v1.14.18
 	github.com/rs/cors v1.11.0
 	github.com/stretchr/testify v1.11.1
