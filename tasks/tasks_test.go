@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"context"
 	"errors"
 	"sync/atomic"
 	"testing"
@@ -22,7 +23,7 @@ func TestUpdateTasksReplaceAndValidation(t *testing.T) {
 	b := common.HexToAddress("0x0000000000000000000000000000000000000002")
 
 	var current [][]byte
-	fetch := func() ([][]byte, error) { return current, nil }
+	fetch := func(context.Context) ([][]byte, error) { return current, nil }
 
 	nodeReg := models.NewNodeRegistry(time.Hour)
 	nodeTask := NewUpdateNodesTask("", nodeReg, false, zap.NewNop())
@@ -34,10 +35,10 @@ func TestUpdateTasksReplaceAndValidation(t *testing.T) {
 
 	// Empty snapshot on cold start is ignored without stamping LastUpdated.
 	current = nil
-	if err := nodeTask.updateUsingRescueProxy(); !errors.Is(err, errEmptyRegistrySnapshot) {
+	if err := nodeTask.updateUsingRescueProxy(t.Context()); !errors.Is(err, errEmptyRegistrySnapshot) {
 		t.Fatalf("nodes cold empty: got %v, want errEmptyRegistrySnapshot", err)
 	}
-	if err := soloTask.updateUsingRescueProxy(); !errors.Is(err, errEmptyRegistrySnapshot) {
+	if err := soloTask.updateUsingRescueProxy(t.Context()); !errors.Is(err, errEmptyRegistrySnapshot) {
 		t.Fatalf("solo cold empty: got %v, want errEmptyRegistrySnapshot", err)
 	}
 	if !nodeReg.LastUpdated().IsZero() || !soloReg.LastUpdated().IsZero() {
@@ -46,10 +47,10 @@ func TestUpdateTasksReplaceAndValidation(t *testing.T) {
 
 	before := time.Now()
 	current = [][]byte{a.Bytes()}
-	if err := nodeTask.updateUsingRescueProxy(); err != nil {
+	if err := nodeTask.updateUsingRescueProxy(t.Context()); err != nil {
 		t.Fatalf("nodes initial sync: %v", err)
 	}
-	if err := soloTask.updateUsingRescueProxy(); err != nil {
+	if err := soloTask.updateUsingRescueProxy(t.Context()); err != nil {
 		t.Fatalf("solo initial sync: %v", err)
 	}
 	if nodeReg.LastUpdated().Before(before) || soloReg.LastUpdated().Before(before) {
@@ -58,10 +59,10 @@ func TestUpdateTasksReplaceAndValidation(t *testing.T) {
 
 	// Second sync omits a; both registries drop it.
 	current = [][]byte{b.Bytes()}
-	if err := nodeTask.updateUsingRescueProxy(); err != nil {
+	if err := nodeTask.updateUsingRescueProxy(t.Context()); err != nil {
 		t.Fatalf("nodes second sync: %v", err)
 	}
-	if err := soloTask.updateUsingRescueProxy(); err != nil {
+	if err := soloTask.updateUsingRescueProxy(t.Context()); err != nil {
 		t.Fatalf("solo second sync: %v", err)
 	}
 	if registryHas(nodeReg, a) || !registryHas(nodeReg, b) || registryHas(soloReg, a) || !registryHas(soloReg, b) {
@@ -72,10 +73,10 @@ func TestUpdateTasksReplaceAndValidation(t *testing.T) {
 	prevNodeTS := nodeReg.LastUpdated()
 	prevSoloTS := soloReg.LastUpdated()
 	current = nil
-	if err := nodeTask.updateUsingRescueProxy(); !errors.Is(err, errEmptyRegistrySnapshot) {
+	if err := nodeTask.updateUsingRescueProxy(t.Context()); !errors.Is(err, errEmptyRegistrySnapshot) {
 		t.Fatalf("nodes empty snapshot: got %v, want errEmptyRegistrySnapshot", err)
 	}
-	if err := soloTask.updateUsingRescueProxy(); !errors.Is(err, errEmptyRegistrySnapshot) {
+	if err := soloTask.updateUsingRescueProxy(t.Context()); !errors.Is(err, errEmptyRegistrySnapshot) {
 		t.Fatalf("solo empty snapshot: got %v, want errEmptyRegistrySnapshot", err)
 	}
 	if !registryHas(nodeReg, b) || !nodeReg.LastUpdated().Equal(prevNodeTS) || !registryHas(soloReg, b) || !soloReg.LastUpdated().Equal(prevSoloTS) {
@@ -85,10 +86,10 @@ func TestUpdateTasksReplaceAndValidation(t *testing.T) {
 	// Malformed address lengths reject the snapshot without mutating either registry.
 	for _, bad := range [][][]byte{{nil}, {make([]byte, 19)}, {a.Bytes(), make([]byte, 21)}} {
 		current = bad
-		if err := nodeTask.updateUsingRescueProxy(); err == nil {
+		if err := nodeTask.updateUsingRescueProxy(t.Context()); err == nil {
 			t.Fatalf("nodes: expected error for malformed batch %v", bad)
 		}
-		if err := soloTask.updateUsingRescueProxy(); err == nil {
+		if err := soloTask.updateUsingRescueProxy(t.Context()); err == nil {
 			t.Fatalf("solo: expected error for malformed batch %v", bad)
 		}
 		if registryHas(nodeReg, a) || !registryHas(nodeReg, b) || !nodeReg.LastUpdated().Equal(prevNodeTS) ||
@@ -104,24 +105,22 @@ func TestUpdateTasksRetryAndRecovery(t *testing.T) {
 
 	cases := []struct {
 		name string
-		run  func(*models.NodeRegistry, func() ([][]byte, error)) func() error
+		run  func(context.Context, *models.NodeRegistry, func(context.Context) ([][]byte, error))
 	}{
 		{
 			name: "nodes",
-			run: func(reg *models.NodeRegistry, f func() ([][]byte, error)) func() error {
+			run: func(ctx context.Context, reg *models.NodeRegistry, f func(context.Context) ([][]byte, error)) {
 				task := NewUpdateNodesTask("", reg, false, zap.NewNop())
 				task.fetchNodes = f
-				go task.Run()
-				return task.Stop
+				go task.Run(ctx)
 			},
 		},
 		{
 			name: "withdrawal_addresses",
-			run: func(reg *models.NodeRegistry, f func() ([][]byte, error)) func() error {
+			run: func(ctx context.Context, reg *models.NodeRegistry, f func(context.Context) ([][]byte, error)) {
 				task := NewUpdateWithdrawalAddressesTask("", reg, false, zap.NewNop())
 				task.fetchAddresses = f
-				go task.Run()
-				return task.Stop
+				go task.Run(ctx)
 			},
 		},
 	}
@@ -133,8 +132,11 @@ func TestUpdateTasksRetryAndRecovery(t *testing.T) {
 				reg.Replace([]models.NodeID{a})
 				initialTS := reg.LastUpdated()
 
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+
 				var calls atomic.Int32
-				stop := tc.run(reg, func() ([][]byte, error) {
+				tc.run(ctx, reg, func(context.Context) ([][]byte, error) {
 					switch calls.Add(1) {
 					case 1:
 						return nil, errors.New("rpc down")
@@ -142,7 +144,6 @@ func TestUpdateTasksRetryAndRecovery(t *testing.T) {
 						return [][]byte{b.Bytes()}, nil
 					}
 				})
-				defer func() { _ = stop() }()
 
 				// Initial tick runs after taskInitialDelay and preserves state on error.
 				synctest.Sleep(taskInitialDelay - time.Millisecond)
@@ -177,4 +178,29 @@ func TestUpdateTasksRetryAndRecovery(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestUpdateTasksCancelDuringFetch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reg := models.NewNodeRegistry(time.Hour)
+		task := NewUpdateNodesTask("", reg, false, zap.NewNop())
+		started := make(chan struct{})
+		task.fetchNodes = func(ctx context.Context) ([][]byte, error) {
+			close(started)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			task.Run(ctx)
+		}()
+
+		synctest.Sleep(taskInitialDelay)
+		<-started
+		cancel()
+		<-done
+	})
 }

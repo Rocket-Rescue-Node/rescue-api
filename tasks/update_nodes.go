@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -19,16 +20,21 @@ const (
 
 var errEmptyRegistrySnapshot = errors.New("empty registry snapshot from rescue-proxy")
 
-func runRefreshLoop(done <-chan bool, update func() error, onStop func()) {
+func runRefreshLoop(ctx context.Context, update func(context.Context) error, onStop func()) {
 	ticker := time.NewTicker(taskInitialDelay)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-done:
+		case <-ctx.Done():
 			onStop()
 			return
 		case <-ticker.C:
-			if err := update(); err != nil {
+			err := update(ctx)
+			if ctx.Err() != nil {
+				onStop()
+				return
+			}
+			if err != nil {
 				ticker.Reset(taskRetryInterval)
 				continue
 			}
@@ -53,11 +59,10 @@ func parseAddresses(raw [][]byte) ([]models.NodeID, error) {
 type UpdateNodesTask struct {
 	rescueProxyAddr string
 	nodes           *models.NodeRegistry
-	done            chan bool
 	secureGRPC      bool
 	logger          *zap.Logger
 
-	fetchNodes func() ([][]byte, error)
+	fetchNodes func(context.Context) ([][]byte, error)
 }
 
 func NewUpdateNodesTask(
@@ -69,26 +74,27 @@ func NewUpdateNodesTask(
 	t := &UpdateNodesTask{
 		rescueProxyAddr: proxy,
 		nodes:           nodes,
-		done:            make(chan bool),
 		secureGRPC:      secureGRPC,
 		logger:          logger,
 	}
-	t.fetchNodes = func() ([][]byte, error) {
+	t.fetchNodes = func(ctx context.Context) ([][]byte, error) {
 		client := external.NewRescueProxyAPIClient(t.logger, t.rescueProxyAddr, t.secureGRPC)
 		defer client.Close()
-		return client.GetRocketPoolNodes()
+		return client.GetRocketPoolNodes(ctx)
 	}
 	return t
 }
 
 // updateUsingRescueProxy updates the node registry using the Rescue Proxy API.
-func (t *UpdateNodesTask) updateUsingRescueProxy() error {
+func (t *UpdateNodesTask) updateUsingRescueProxy(ctx context.Context) error {
 	src := "rescue-proxy"
 	t.logger.Info("Updating Rocket Pool node registry...", zap.String("source", src))
 
-	nodes, err := t.fetchNodes()
+	nodes, err := t.fetchNodes(ctx)
 	if err != nil {
-		t.logger.Warn("Failed to update node registry", zap.String("source", src), zap.Error(err))
+		if ctx.Err() == nil {
+			t.logger.Warn("Failed to update node registry", zap.String("source", src), zap.Error(err))
+		}
 		return err
 	}
 	newList, err := parseAddresses(nodes)
@@ -107,13 +113,8 @@ func (t *UpdateNodesTask) updateUsingRescueProxy() error {
 	return nil
 }
 
-func (t *UpdateNodesTask) Run() {
-	runRefreshLoop(t.done, t.updateUsingRescueProxy, func() {
+func (t *UpdateNodesTask) Run(ctx context.Context) {
+	runRefreshLoop(ctx, t.updateUsingRescueProxy, func() {
 		t.logger.Info("Update nodes task stopped")
 	})
-}
-
-func (t *UpdateNodesTask) Stop() error {
-	t.done <- true
-	return nil
 }

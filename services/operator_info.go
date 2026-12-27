@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/Rocket-Rescue-Node/credentials"
@@ -39,8 +40,7 @@ func (s *Service) GetOperatorInfo(ctx context.Context, msg []byte, sig []byte, e
 	for rows.Next() {
 		row_timestamp := int64(0)
 		if err := rows.Scan(&row_timestamp); err != nil {
-			s.logger.Error("Error scanning credential event row", zap.Error(err))
-			return nil, err
+			return nil, fmt.Errorf("scan credential event row: %w", err)
 		}
 		events = append(events, row_timestamp)
 		credCount += 1
@@ -49,8 +49,7 @@ func (s *Service) GetOperatorInfo(ctx context.Context, msg []byte, sig []byte, e
 		}
 	}
 	if err := rows.Err(); err != nil {
-		s.logger.Error("Error iterating credential event rows", zap.Error(err))
-		return nil, err
+		return nil, fmt.Errorf("iterate credential event rows: %w", err)
 	}
 
 	s.logger.Info(

@@ -41,17 +41,29 @@ func (ar *apiRouter) readJSONRequest(r *http.Request) (*CreateCredentialRequest,
 	return out, nil
 }
 
+func (ar *apiRouter) writeError(w http.ResponseWriter, r *http.Request, err error) error {
+	status, msg := errorResponse(err)
+	if status == http.StatusInternalServerError {
+		ar.logger.Error("Internal server error",
+			zap.String("method", r.Method),
+			zap.String("endpoint", r.URL.Path),
+			zap.Error(err),
+		)
+	}
+	return writeJSONResponse(w, status, nil, msg)
+}
+
 func (ar *apiRouter) CreateCredential(w http.ResponseWriter, r *http.Request) error {
 	// Try to read the request
 	req, err := ar.readJSONRequest(r)
 	if err != nil {
-		return writeJSONError(w, err)
+		return ar.writeError(w, r, err)
 	}
 
 	// Create the credential
 	cred, err := ar.svc.CreateCredentialWithRetry(r.Context(), req.Msg, req.Sig, req.Address, req.operatorType)
 	if err != nil {
-		return writeJSONError(w, err)
+		return ar.writeError(w, r, err)
 	}
 
 	ar.logger.Info("Created credential",
@@ -61,7 +73,7 @@ func (ar *apiRouter) CreateCredential(w http.ResponseWriter, r *http.Request) er
 
 	password, err := cred.Base64URLEncodePassword()
 	if err != nil {
-		return writeJSONError(w, err)
+		return ar.writeError(w, r, err)
 	}
 
 	expires := time.Unix(cred.Credential.Timestamp, 0).Add(services.AuthValidityWindow(cred.Credential.OperatorType))
@@ -80,7 +92,7 @@ func (ar *apiRouter) GetOperatorInfo(w http.ResponseWriter, r *http.Request) err
 	// Try to read the request
 	credReq, err := ar.readJSONRequest(r)
 	if err != nil {
-		return writeJSONError(w, err)
+		return ar.writeError(w, r, err)
 	}
 
 	req := (*OperatorInfoRequest)(credReq)
@@ -88,7 +100,7 @@ func (ar *apiRouter) GetOperatorInfo(w http.ResponseWriter, r *http.Request) err
 	// Get operator info
 	operatorInfo, err := ar.svc.GetOperatorInfo(r.Context(), req.Msg, req.Sig, req.Address, req.operatorType)
 	if err != nil {
-		return writeJSONError(w, err)
+		return ar.writeError(w, r, err)
 	}
 
 	// Cred events retrieved
@@ -100,7 +112,7 @@ func (ar *apiRouter) GetOperatorInfo(w http.ResponseWriter, r *http.Request) err
 	// Get operator quota settings
 	quotaSettings, err := services.GetQuotaJSON(req.operatorType)
 	if err != nil {
-		return writeJSONError(w, err)
+		return ar.writeError(w, r, err)
 	}
 
 	resp := OperatorInfoResponse{
@@ -114,7 +126,7 @@ func (ar *apiRouter) GetOperatorInfo(w http.ResponseWriter, r *http.Request) err
 func (ar *apiRouter) GetLifetimeStats(w http.ResponseWriter, r *http.Request) error {
 	stats, err := ar.svc.GetLifetimeStats()
 	if err != nil {
-		return writeJSONError(w, err)
+		return ar.writeError(w, r, err)
 	}
 
 	resp := LifetimeStatsResponse{
