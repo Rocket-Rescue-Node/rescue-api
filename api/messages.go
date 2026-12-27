@@ -31,7 +31,7 @@ func (br *decodingError) Error() string {
 	return br.msg
 }
 
-type CreateCredentialRequest struct {
+type signedRequest struct {
 	Address common.Address `json:"address"`
 	Msg     []byte         `json:"msg"`
 	Sig     []byte         `json:"sig"`
@@ -40,7 +40,7 @@ type CreateCredentialRequest struct {
 	operatorType credentials.OperatorType `json:"-"`
 }
 
-func (c *CreateCredentialRequest) UnmarshalJSON(data []byte) error {
+func (c *signedRequest) UnmarshalJSON(data []byte) error {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return errors.New("request body must be a JSON object")
@@ -79,8 +79,6 @@ type CreateCredentialResponse struct {
 	ExpiresAt int64  `json:"expiresAt"`
 }
 
-type OperatorInfoRequest CreateCredentialRequest
-
 type OperatorInfoResponse struct {
 	CredentialEvents []int64          `json:"credentialEvents"`
 	QuotaSettings    *json.RawMessage `json:"quotaSettings"`
@@ -108,11 +106,7 @@ type LifetimeStatsResponse struct {
 	Periods       PeriodStats         `json:"periods"`
 }
 
-func validateJSONRequest(r *http.Request, req *CreateCredentialRequest) error {
-	if req == nil {
-		return &decodingError{status: http.StatusBadRequest, msg: "invalid request"}
-	}
-
+func validateJSONRequest(r *http.Request, req *signedRequest) error {
 	contentType := r.Header.Get("Content-Type")
 	mediaType, _, err := mime.ParseMediaType(contentType)
 	if err != nil || mediaType != "application/json" {
@@ -128,9 +122,7 @@ func validateJSONRequest(r *http.Request, req *CreateCredentialRequest) error {
 		return &decodingError{status: http.StatusBadRequest, msg: msg}
 	}
 
-	// Check querystring for operator_type
-	operatorType, ok := r.URL.Query()["operator_type"]
-	if ok && len(operatorType) > 0 && strings.EqualFold(operatorType[0], "solo") {
+	if strings.EqualFold(r.URL.Query().Get("operator_type"), "solo") {
 		req.operatorType = pb.OperatorType_OT_SOLO
 	}
 

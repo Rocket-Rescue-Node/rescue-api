@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/Rocket-Rescue-Node/rescue-api/services"
-	"github.com/gorilla/mux"
 	"github.com/rs/cors"
 	"go.uber.org/zap"
 )
@@ -19,8 +18,8 @@ type apiRouter struct {
 	logger *zap.Logger
 }
 
-func (ar *apiRouter) readJSONRequest(r *http.Request) (*CreateCredentialRequest, error) {
-	out := new(CreateCredentialRequest)
+func (ar *apiRouter) readJSONRequest(r *http.Request) (*signedRequest, error) {
+	out := new(signedRequest)
 
 	// Validate the request body
 	if err := validateJSONRequest(r, out); err != nil {
@@ -41,29 +40,36 @@ func (ar *apiRouter) readJSONRequest(r *http.Request) (*CreateCredentialRequest,
 	return out, nil
 }
 
-func (ar *apiRouter) writeError(w http.ResponseWriter, r *http.Request, err error) error {
-	status, msg := errorResponse(err)
-	if status == http.StatusInternalServerError {
-		ar.logger.Error("Internal server error",
-			zap.String("method", r.Method),
-			zap.String("endpoint", r.URL.Path),
-			zap.Error(err),
-		)
+func (ar *apiRouter) jsonHandler(h func(*http.Request) (int, any, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		status, data, err := h(r)
+		var errMsg string
+		if err != nil {
+			status, errMsg = errorResponse(err)
+			if status == http.StatusInternalServerError {
+				ar.logger.Error("Internal server error",
+					zap.String("method", r.Method),
+					zap.String("endpoint", r.URL.Path),
+					zap.Error(err),
+				)
+			}
+			data = nil
+		}
+		if werr := writeJSONResponse(w, status, data, errMsg); werr != nil {
+			ar.logger.Error("Error writing response", zap.Error(werr))
+		}
 	}
-	return writeJSONResponse(w, status, nil, msg)
 }
 
-func (ar *apiRouter) CreateCredential(w http.ResponseWriter, r *http.Request) error {
-	// Try to read the request
+func (ar *apiRouter) CreateCredential(r *http.Request) (int, any, error) {
 	req, err := ar.readJSONRequest(r)
 	if err != nil {
-		return ar.writeError(w, r, err)
+		return 0, nil, err
 	}
 
-	// Create the credential
 	cred, err := ar.svc.CreateCredentialWithRetry(r.Context(), req.Msg, req.Sig, req.Address, req.operatorType)
 	if err != nil {
-		return ar.writeError(w, r, err)
+		return 0, nil, err
 	}
 
 	ar.logger.Info("Created credential",
@@ -73,7 +79,7 @@ func (ar *apiRouter) CreateCredential(w http.ResponseWriter, r *http.Request) er
 
 	password, err := cred.Base64URLEncodePassword()
 	if err != nil {
-		return ar.writeError(w, r, err)
+		return 0, nil, err
 	}
 
 	expires := time.Unix(cred.Credential.Timestamp, 0).Add(services.AuthValidityWindow(cred.Credential.OperatorType))
@@ -85,34 +91,28 @@ func (ar *apiRouter) CreateCredential(w http.ResponseWriter, r *http.Request) er
 		ExpiresAt: expires.Unix(),
 	}
 
-	return writeJSONResponse(w, http.StatusCreated, resp, "")
+	return http.StatusCreated, resp, nil
 }
 
-func (ar *apiRouter) GetOperatorInfo(w http.ResponseWriter, r *http.Request) error {
-	// Try to read the request
-	credReq, err := ar.readJSONRequest(r)
+func (ar *apiRouter) GetOperatorInfo(r *http.Request) (int, any, error) {
+	req, err := ar.readJSONRequest(r)
 	if err != nil {
-		return ar.writeError(w, r, err)
+		return 0, nil, err
 	}
 
-	req := (*OperatorInfoRequest)(credReq)
-
-	// Get operator info
 	operatorInfo, err := ar.svc.GetOperatorInfo(r.Context(), req.Msg, req.Sig, req.Address, req.operatorType)
 	if err != nil {
-		return ar.writeError(w, r, err)
+		return 0, nil, err
 	}
 
-	// Cred events retrieved
 	ar.logger.Info("Retrieved operator info",
 		zap.String("nodeID", req.Address.Hex()),
 		zap.Int("operator_type", int(req.operatorType)),
 	)
 
-	// Get operator quota settings
 	quotaSettings, err := services.GetQuotaJSON(req.operatorType)
 	if err != nil {
-		return ar.writeError(w, r, err)
+		return 0, nil, err
 	}
 
 	resp := OperatorInfoResponse{
@@ -120,13 +120,13 @@ func (ar *apiRouter) GetOperatorInfo(w http.ResponseWriter, r *http.Request) err
 		QuotaSettings:    &quotaSettings,
 	}
 
-	return writeJSONResponse(w, http.StatusOK, resp, "")
+	return http.StatusOK, resp, nil
 }
 
-func (ar *apiRouter) GetLifetimeStats(w http.ResponseWriter, r *http.Request) error {
+func (ar *apiRouter) GetLifetimeStats(_ *http.Request) (int, any, error) {
 	stats, err := ar.svc.GetLifetimeStats()
 	if err != nil {
-		return ar.writeError(w, r, err)
+		return 0, nil, err
 	}
 
 	resp := LifetimeStatsResponse{
@@ -145,40 +145,17 @@ func (ar *apiRouter) GetLifetimeStats(w http.ResponseWriter, r *http.Request) er
 		},
 	}
 
-	return writeJSONResponse(w, http.StatusOK, resp, "")
+	return http.StatusOK, resp, nil
 }
 
-// Wrapper to log unhandled errors.
-// Note that this wrapper is only for last resort errors. For example, caused by
-// error handling functions not being able to write a response to the client.
-// TODO: ignore certain classes of errors, such as broken pipe,
-// connection reset by peer, etc.
-func (ar *apiRouter) wrapHandler(h func(w http.ResponseWriter, r *http.Request) error) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if err := h(w, r); err != nil {
-			ar.logger.Error("Error handling request", zap.Error(err))
-		}
-	}
-}
-
-func MaxBytesReaderMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-
-		// Limit the size of the request body to 2 KB
-		r.Body = http.MaxBytesReader(w, r.Body, 2048)
-		next.ServeHTTP(w, r)
-	})
-}
-
-func NewAPIRouter(path string, svc *services.Service, origins []string, logger *zap.Logger) *mux.Router {
+func NewAPIRouter(path string, svc *services.Service, origins []string, logger *zap.Logger) http.Handler {
 	ah := &apiRouter{svc, logger}
-	r := mux.NewRouter()
-	r.Use(MaxBytesReaderMiddleware)
+	mux := http.NewServeMux()
 
 	basePath := strings.TrimRight(path, "/")
 	debug := logger.Level() == zap.DebugLevel
 
-	register := func(suffix string, noStore bool, h http.HandlerFunc, methods ...string) {
+	register := func(suffix string, noStore bool, h func(*http.Request) (int, any, error), methods ...string) {
 		allowHeader := strings.Join(slices.Concat(methods, []string{http.MethodOptions}), ", ")
 		ch := cors.New(cors.Options{
 			AllowedOrigins:   origins,
@@ -187,6 +164,7 @@ func NewAPIRouter(path string, svc *services.Service, origins []string, logger *
 			AllowCredentials: false,
 			Debug:            debug,
 		})
+		handler := ah.jsonHandler(h)
 		dispatch := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			if req.Method == http.MethodOptions {
 				w.Header().Set("Allow", allowHeader)
@@ -198,23 +176,23 @@ func NewAPIRouter(path string, svc *services.Service, origins []string, logger *
 				w.WriteHeader(http.StatusMethodNotAllowed)
 				return
 			}
-			h(w, req)
+			handler(w, req)
 		})
-		handler := ch.Handler(dispatch)
+		wrapped := ch.Handler(dispatch)
 		if noStore {
-			inner := handler
-			handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			inner := wrapped
+			wrapped = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				w.Header().Set("Cache-Control", "no-store")
 				inner.ServeHTTP(w, req)
 			})
 		}
-		r.Handle(basePath+suffix, handler)
-		r.Handle(basePath+suffix+"/", handler)
+		mux.Handle(basePath+suffix, wrapped)
+		mux.Handle(basePath+suffix+"/{$}", wrapped)
 	}
 
-	register("/credentials", true, ah.wrapHandler(ah.CreateCredential), http.MethodPost)
-	register("/info", true, ah.wrapHandler(ah.GetOperatorInfo), http.MethodGet, http.MethodPost)
-	register("/stats", false, ah.wrapHandler(ah.GetLifetimeStats), http.MethodGet)
+	register("/credentials", true, ah.CreateCredential, http.MethodPost)
+	register("/info", true, ah.GetOperatorInfo, http.MethodGet, http.MethodPost)
+	register("/stats", false, ah.GetLifetimeStats, http.MethodGet)
 
-	return r
+	return http.MaxBytesHandler(mux, 2048)
 }
