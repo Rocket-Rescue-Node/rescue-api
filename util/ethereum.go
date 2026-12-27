@@ -25,7 +25,9 @@ func RecoverAddressFromSignature(msg []byte, sig []byte) (*common.Address, error
 		return nil, secp256k1.ErrInvalidSignatureLen
 	}
 
-	v := &sig[crypto.RecoveryIDOffset]
+	var sigCopy [crypto.SignatureLength]byte
+	copy(sigCopy[:], sig)
+	v := &sigCopy[crypto.RecoveryIDOffset]
 
 	// According to the Ethereum Yellow Paper, the signature format must be
 	// [R || S || V], and V (the Recovery ID) must be 27 or 28. This was apparently
@@ -41,10 +43,6 @@ func RecoverAddressFromSignature(msg []byte, sig []byte) (*common.Address, error
 	case 27, 28:
 		// Subtract 27 to get the actual recovery ID.
 		*v -= 27
-		// Restore V to its original value at the end of the function.
-		defer func() {
-			*v += 27
-		}()
 	case 0, 1:
 		// Do nothing.
 	default:
@@ -53,7 +51,7 @@ func RecoverAddressFromSignature(msg []byte, sig []byte) (*common.Address, error
 
 	// Recover the public key from the signature.
 	hash := accounts.TextHash(msg)
-	pubKey, err := crypto.SigToPub(hash, sig)
+	pubKey, err := crypto.SigToPub(hash, sigCopy[:])
 
 	if err != nil {
 		return nil, err

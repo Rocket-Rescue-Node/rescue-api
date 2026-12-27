@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"testing"
 
 	"github.com/Rocket-Rescue-Node/credentials"
@@ -8,8 +9,22 @@ import (
 	"github.com/Rocket-Rescue-Node/rescue-api/models"
 	"github.com/Rocket-Rescue-Node/rescue-api/util"
 	"github.com/Rocket-Rescue-Node/rescue-proxy/metrics"
+	"github.com/ethereum/go-ethereum/common"
 	"go.uber.org/zap"
 )
+
+type stubEIP1271 struct {
+	fn func(ctx context.Context, dataHash *common.Hash, signature *[]byte, address *common.Address) (bool, error)
+}
+
+func (s *stubEIP1271) ValidateEIP1271(ctx context.Context, dataHash *common.Hash, signature *[]byte, address *common.Address) (bool, error) {
+	if s.fn != nil {
+		return s.fn(ctx, dataHash, signature, address)
+	}
+	return false, nil
+}
+
+func (s *stubEIP1271) Close() error { return nil }
 
 // Create a new service using an in-memory database.
 func setupTestService(t *testing.T) (*Service, error) {
@@ -63,7 +78,9 @@ func setupTestService(t *testing.T) (*Service, error) {
 		t.Fatal(err)
 	}
 	t.Cleanup(metrics.Deinit)
-	return NewService(config), nil
+	svc := NewService(config)
+	svc.rescueProxyClient = &stubEIP1271{}
+	return svc, nil
 }
 
 // Create a fake withdrawal address and add it to the list of known withdrawal addresses

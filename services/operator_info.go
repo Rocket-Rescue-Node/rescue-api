@@ -1,7 +1,7 @@
 package services
 
 import (
-	"fmt"
+	"context"
 	"time"
 
 	"github.com/Rocket-Rescue-Node/credentials"
@@ -14,11 +14,11 @@ type OperatorInfo struct {
 	CredentialEvents []int64 `json:"credentialEvents"`
 }
 
-func (s *Service) GetOperatorInfo(msg []byte, sig []byte, expectedNodeId common.Address, ot credentials.OperatorType) (*OperatorInfo, error) {
+func (s *Service) GetOperatorInfo(ctx context.Context, msg []byte, sig []byte, expectedNodeId common.Address, ot credentials.OperatorType) (*OperatorInfo, error) {
 	var err error
 
 	// Validate request
-	nodeID, err := s.validateSignedRequest(msg, sig, expectedNodeId, ot)
+	nodeID, err := s.validateSignedRequest(ctx, msg, sig, expectedNodeId, ot)
 	if err != nil {
 		return nil, err
 	}
@@ -27,7 +27,7 @@ func (s *Service) GetOperatorInfo(msg []byte, sig []byte, expectedNodeId common.
 	now := time.Now()
 	currentWindowStart := now.Add(-credsQuotaWindow(ot)).Unix()
 
-	rows, err := s.getCredEventTimestampsStmt.Query(nodeID.Bytes(), currentWindowStart, now.Unix(), models.CredentialIssued, ot)
+	rows, err := s.getCredEventTimestampsStmt.QueryContext(ctx, nodeID.Bytes(), currentWindowStart, now.Unix(), models.CredentialIssued, ot)
 	if err != nil {
 		return nil, err
 	}
@@ -39,14 +39,18 @@ func (s *Service) GetOperatorInfo(msg []byte, sig []byte, expectedNodeId common.
 	for rows.Next() {
 		row_timestamp := int64(0)
 		if err := rows.Scan(&row_timestamp); err != nil {
-			fmt.Println("Error scanning row:", err)
-			continue
+			s.logger.Error("Error scanning credential event row", zap.Error(err))
+			return nil, err
 		}
 		events = append(events, row_timestamp)
 		credCount += 1
 		if credCount == credsQuota(ot) {
 			break
 		}
+	}
+	if err := rows.Err(); err != nil {
+		s.logger.Error("Error iterating credential event rows", zap.Error(err))
+		return nil, err
 	}
 
 	s.logger.Info(

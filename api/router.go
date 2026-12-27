@@ -45,7 +45,7 @@ func (ar *apiRouter) CreateCredential(w http.ResponseWriter, r *http.Request) er
 	}
 
 	// Create the credential
-	cred, err := ar.svc.CreateCredentialWithRetry(req.Msg, req.Sig, req.Address, req.operatorType)
+	cred, err := ar.svc.CreateCredentialWithRetry(r.Context(), req.Msg, req.Sig, req.Address, req.operatorType)
 	if err != nil {
 		return writeJSONError(w, err)
 	}
@@ -82,7 +82,7 @@ func (ar *apiRouter) GetOperatorInfo(w http.ResponseWriter, r *http.Request) err
 	req := (*OperatorInfoRequest)(credReq)
 
 	// Get operator info
-	operatorInfo, err := ar.svc.GetOperatorInfo(req.Msg, req.Sig, req.Address, req.operatorType)
+	operatorInfo, err := ar.svc.GetOperatorInfo(r.Context(), req.Msg, req.Sig, req.Address, req.operatorType)
 	if err != nil {
 		return writeJSONError(w, err)
 	}

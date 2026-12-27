@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"regexp"
 	"time"
 
@@ -23,7 +22,21 @@ import (
 const (
 	// NodeRegistryMaxAge is the maximum age of a registry before it is considered stale.
 	NodeRegistryMaxAge = 1 * time.Hour
+
+	// Maximum accepted signature size in bytes (fits within the 2 KiB HTTP body limit).
+	maxSignatureSize = 900
+
+	// Maximum concurrent remote EIP-1271 validations.
+	maxConcurrentEIP1271 = 16
+
+	// Timeout covering EIP-1271 queue wait and RPC execution.
+	eip1271Timeout = 5 * time.Second
 )
+
+type eip1271Validator interface {
+	ValidateEIP1271(ctx context.Context, dataHash *common.Hash, signature *[]byte, address *common.Address) (bool, error)
+	Close() error
+}
 
 type ValidationError struct {
 	msg string
@@ -103,7 +116,8 @@ type Service struct {
 
 	enableSoloValidators bool
 
-	rescueProxyClient *external.RescueProxyAPIClient
+	rescueProxyClient eip1271Validator
+	eip1271Sem        chan struct{}
 }
 
 func NewService(config *ServiceConfig) *Service {
@@ -121,6 +135,7 @@ func NewService(config *ServiceConfig) *Service {
 			config.RescueProxyAddr,
 			config.RescueProxySecureGRPC,
 		),
+		eip1271Sem: make(chan struct{}, maxConcurrentEIP1271),
 	}
 }
 
@@ -243,8 +258,8 @@ func (s *Service) GetLifetimeStats() (*LifetimeStats, error) {
 func (s *Service) countCredentialEvents(ot pb.OperatorType) (int64, error) {
 	var count int64
 	err := s.db.QueryRow(
-		`SELECT COUNT(*) FROM credential_events WHERE operator_type = ?;`,
-		ot,
+		`SELECT COUNT(*) FROM credential_events WHERE operator_type = ? AND type = ?;`,
+		ot, models.CredentialIssued,
 	).Scan(&count)
 	return count, err
 }
@@ -266,8 +281,8 @@ func (s *Service) getPeriodStats() (*PeriodStats, error) {
 			COUNT(DISTINCT CASE WHEN timestamp >= ?2 THEN node_id END),
 			COUNT(*),
 			COUNT(DISTINCT node_id)
-		FROM credential_events WHERE timestamp >= ?3;`,
-		week, month, year,
+		FROM credential_events WHERE timestamp >= ?3 AND timestamp <= ?4 AND type = ?5;`,
+		week, month, year, now.Unix(), models.CredentialIssued,
 	).Scan(
 		&p.Week.AccessGranted, &p.Week.Users,
 		&p.Month.AccessGranted, &p.Month.Users,
@@ -282,46 +297,50 @@ func (s *Service) getPeriodStats() (*PeriodStats, error) {
 func (s *Service) countDistinctCredentialUsers(ot pb.OperatorType) (int64, error) {
 	var count int64
 	err := s.db.QueryRow(
-		`SELECT COUNT(DISTINCT node_id) FROM credential_events WHERE operator_type = ?;`,
-		ot,
+		`SELECT COUNT(DISTINCT node_id) FROM credential_events WHERE operator_type = ? AND type = ?;`,
+		ot, models.CredentialIssued,
 	).Scan(&count)
 	return count, err
 }
 
 func (s *Service) migrateTables() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer rollback(tx)
 
-	// If operator_type isn't on the table, create it
+	// If operator_type isn't on the table, create it.
 	var c int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info("credential_events") where name = "operator_type";`).Scan(&c)
+	err = tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('credential_events') WHERE name = 'operator_type';`).Scan(&c)
 	if err != nil {
 		return err
 	}
 
 	if c == 0 {
-
 		// Update the primary key by copying the table, dropping the old version, and renaming it.
 		// Insert 0s for operator_type, as all events prior to the migration were RP NOs, who have operator_type 0.
-		_, err := s.db.Exec(`
-			CREATE TABLE _credential_events_copy (
+		stmts := []string{
+			`CREATE TABLE _credential_events_copy (
 				node_id BLOB(20) NOT NULL,
 				timestamp INTEGER NOT NULL,
 				type INTEGER CHECK (type >= 0 AND type <= 1) NOT NULL,
 				operator_type INTEGER NOT NULL,
 				PRIMARY KEY (node_id, operator_type, timestamp)
-			);
-
-			INSERT INTO _credential_events_copy (node_id, timestamp, type, operator_type)
-				SELECT node_id, timestamp, type, 0 FROM credential_events;
-			DROP TABLE credential_events;
-			ALTER TABLE _credential_events_copy RENAME TO credential_events;
-		`)
-
-		if err != nil {
-			return err
+			);`,
+			`INSERT INTO _credential_events_copy (node_id, timestamp, type, operator_type)
+				SELECT node_id, timestamp, type, 0 FROM credential_events;`,
+			`DROP TABLE credential_events;`,
+			`ALTER TABLE _credential_events_copy RENAME TO credential_events;`,
+		}
+		for _, stmt := range stmts {
+			if _, err := tx.Exec(stmt); err != nil {
+				return err
+			}
 		}
 	}
 
-	return nil
+	return tx.Commit()
 }
 
 func (s *Service) createTables() error {
@@ -354,8 +373,12 @@ func (s *Service) prepareStatements() error {
 	var err error
 
 	if s.getCredEventsStmt, err = s.db.Prepare(`
-		SELECT COALESCE(MAX(timestamp), 0), COUNT(*) FROM credential_events
-		WHERE node_id = ? AND timestamp > ? AND type = ? AND operator_type = ?;
+		SELECT
+			COALESCE(MAX(CASE WHEN timestamp <= ?3 THEN timestamp END), 0),
+			COUNT(*),
+			COUNT(CASE WHEN timestamp > ?3 THEN 1 END)
+		FROM credential_events
+		WHERE node_id = ?1 AND timestamp > ?2 AND type = ?4 AND operator_type = ?5;
 	`); err != nil {
 		return err
 	}
@@ -373,9 +396,10 @@ func (s *Service) prepareStatements() error {
 	}
 
 	if s.isNodeAuthorizedStmt, err = s.db.Prepare(`
-		SELECT node_id FROM authorization_rules
-		WHERE node_id = ? AND resource = ? AND action = ?
-		LIMIT 1;
+		SELECT EXISTS(
+			SELECT 1 FROM authorization_rules
+			WHERE node_id = ? AND resource = ? AND action = ?
+		);
 	`); err != nil {
 		return err
 	}
@@ -408,22 +432,20 @@ func (s *Service) isWithdrawalAddress(nodeID *models.NodeID) bool {
 }
 
 // isNodeAuthorized checks if a Node is authorized to access a Resource.
-func (s *Service) isNodeAuthorized(nodeID *models.NodeID, svc authz.Resource) bool {
-	tx, err := s.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelReadCommitted})
-	if err != nil {
-		s.logger.Error("Failed to begin database transaction", zap.Error(err))
-		return false
+// If tx is non-nil, the query runs inside that transaction.
+func (s *Service) isNodeAuthorized(ctx context.Context, tx *sql.Tx, nodeID *models.NodeID, svc authz.Resource) (bool, error) {
+	stmt := s.isNodeAuthorizedStmt
+	if tx != nil {
+		txStmt := tx.StmtContext(ctx, stmt)
+		defer txStmt.Close()
+		stmt = txStmt
 	}
-	defer rollback(tx)
-	stmt := tx.Stmt(s.isNodeAuthorizedStmt)
-	defer stmt.Close()
-	rows, err := stmt.Query(nodeID.Bytes(), svc, authz.Deny)
-	if err != nil {
+	var denied bool
+	if err := stmt.QueryRowContext(ctx, nodeID.Bytes(), svc, authz.Deny).Scan(&denied); err != nil {
 		s.logger.Error("Failed to query database", zap.Error(err))
-		return false
+		return false, err
 	}
-	defer rows.Close()
-	return !rows.Next()
+	return !denied, nil
 }
 
 func (s *Service) checkRequestAge(msg *[]byte) error {
@@ -447,21 +469,8 @@ func (s *Service) checkRequestAge(msg *[]byte) error {
 	return nil
 }
 
-func (s *Service) getNodeID(msg *[]byte, sig *[]byte) (*common.Address, error) {
-	// Recover the nodeID
-	nodeID, err := util.RecoverAddressFromSignature(*msg, *sig)
-	if err != nil {
-		msg := "failed to recover nodeID from signature"
-		s.logger.Warn(msg, zap.Error(err))
-		s.m.Counter("failed_auth").Inc()
-		return nil, &AuthenticationError{msg}
-	}
-	s.logger.Info("Recovered nodeID from signature", zap.String("nodeID", nodeID.Hex()))
-	return nodeID, nil
-}
-
-func (s *Service) checkNodeAuthorization(nodeID *models.NodeID, ot creds.OperatorType) error {
-	// Check if this node is part of Rocket Pool, or a valid 0x01 credential
+func (s *Service) checkNodeAuthorization(ctx context.Context, tx *sql.Tx, nodeID *models.NodeID, ot creds.OperatorType) error {
+	// Check if this node is part of Rocket Pool, or a valid withdrawal address
 	switch ot {
 	case pb.OperatorType_OT_ROCKETPOOL:
 		if !s.isNodeRegistered(nodeID) {
@@ -477,10 +486,16 @@ func (s *Service) checkNodeAuthorization(nodeID *models.NodeID, ot creds.Operato
 			s.m.Counter("solo_not_withdrawal_address").Inc()
 			return &AuthorizationError{"wallet is not a withdrawal address for any validator"}
 		}
+	default:
+		return &ValidationError{"unsupported operator type"}
 	}
 
 	// Make sure that the node is not banned from using the service.
-	if !s.isNodeAuthorized(nodeID, authz.CredentialService) {
+	authorized, err := s.isNodeAuthorized(ctx, tx, nodeID, authz.CredentialService)
+	if err != nil {
+		return err
+	}
+	if !authorized {
 		s.m.Counter("user_banned").Inc()
 		return &AuthorizationError{"node is not authorized"}
 	}
@@ -488,34 +503,63 @@ func (s *Service) checkNodeAuthorization(nodeID *models.NodeID, ot creds.Operato
 	return nil
 }
 
-func (s *Service) validateSignedRequest(msg []byte, sig []byte, expectedNodeId common.Address, ot pb.OperatorType) (common.Address, error) {
+func (s *Service) validateEIP1271(ctx context.Context, msg []byte, sig []byte, expectedNodeId common.Address) error {
+	ctx, cancel := context.WithTimeout(ctx, eip1271Timeout)
+	defer cancel()
+
+	select {
+	case s.eip1271Sem <- struct{}{}:
+		defer func() { <-s.eip1271Sem }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+
+	dataHash := common.BytesToHash(accounts.TextHash(msg))
+	valid, err := s.rescueProxyClient.ValidateEIP1271(ctx, &dataHash, &sig, &expectedNodeId)
+	if err != nil {
+		s.logger.Error("EIP-1271 signature validation RPC failed",
+			zap.String("address", expectedNodeId.Hex()),
+			zap.Error(err),
+		)
+		return err
+	}
+	if !valid {
+		s.m.Counter("failed_auth").Inc()
+		return &AuthenticationError{"invalid signature: both EOA and EIP-1271 validation failed"}
+	}
+	return nil
+}
+
+func (s *Service) validateSignedRequest(ctx context.Context, msg []byte, sig []byte, expectedNodeId common.Address, ot pb.OperatorType) (common.Address, error) {
 	// Check request age
 	if err := s.checkRequestAge(&msg); err != nil {
 		return common.Address{}, err
 	}
 
-	// First, assume EOA signature
-	recoveredNodeId, err := s.getNodeID(&msg, &sig)
+	if len(sig) == 0 || len(sig) > maxSignatureSize {
+		s.m.Counter("failed_auth").Inc()
+		return common.Address{}, &AuthenticationError{"invalid signature"}
+	}
+
+	// Try EOA recovery first; fall back to EIP-1271 for contract signatures or address mismatches.
+	recoveredNodeId, err := util.RecoverAddressFromSignature(msg, sig)
 	if err != nil {
-		return common.Address{}, err
+		s.logger.Debug("ECDSA signature recovery failed; falling back to EIP-1271",
+			zap.String("address", expectedNodeId.Hex()),
+			zap.Error(err),
+		)
+	} else {
+		s.logger.Info("Recovered nodeID from signature", zap.String("nodeID", recoveredNodeId.Hex()))
 	}
 
-	// Check if the nodeID matches the expected nodeID
-	if *recoveredNodeId != expectedNodeId {
-		// if not, we probably have an EIP-1271 signature
-		dataHash := common.BytesToHash(accounts.TextHash(msg))
-		valid, err := s.rescueProxyClient.ValidateEIP1271(&dataHash, &sig, &expectedNodeId)
-		if err != nil {
-			return common.Address{}, &AuthenticationError{fmt.Sprintf("failed to validate EIP-1271 signature: %v", err)}
-		}
-		if !valid {
-			return common.Address{}, &AuthenticationError{"invalid signature: both EOA and EIP-1271 validation failed"}
+	if err != nil || *recoveredNodeId != expectedNodeId {
+		if err := s.validateEIP1271(ctx, msg, sig, expectedNodeId); err != nil {
+			return common.Address{}, err
 		}
 	}
 
-	// If getNodeID succeeds, check authorization
-	if err := s.checkNodeAuthorization(&expectedNodeId, ot); err != nil {
-		// If authorization check passes, we're done
+	// Check authorization
+	if err := s.checkNodeAuthorization(ctx, nil, &expectedNodeId, ot); err != nil {
 		return common.Address{}, err
 	}
 
@@ -526,6 +570,7 @@ func (s *Service) Deinit() {
 	// Close prepared statements
 	for _, stmt := range []**sql.Stmt{
 		&s.getCredEventsStmt,
+		&s.getCredEventTimestampsStmt,
 		&s.addCredEventStmt,
 		&s.isNodeAuthorizedStmt,
 	} {
@@ -534,6 +579,12 @@ func (s *Service) Deinit() {
 		}
 		(*stmt).Close()
 		*stmt = nil
+	}
+
+	if s.rescueProxyClient != nil {
+		if err := s.rescueProxyClient.Close(); err != nil && s.logger != nil {
+			s.logger.Error("Error closing rescue-proxy gRPC client", zap.Error(err))
+		}
 	}
 
 	if s.m != nil {

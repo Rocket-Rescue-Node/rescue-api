@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -102,23 +103,25 @@ func GetQuotaJSON(ot credentials.OperatorType) (json.RawMessage, error) {
 }
 
 // Creates a new credential for a node. If a valid credential already exists, it will be returned instead.
-// This method will retry if creating a credential fails.
-func (s *Service) CreateCredentialWithRetry(msg []byte, sig []byte, expectedNodeId common.Address, ot credentials.OperatorType) (*models.AuthenticatedCredential, error) {
-	var cred *models.AuthenticatedCredential
-	var err error
-
-	var try int
+// This method validates the request once and retries recoverable SQLite errors.
+func (s *Service) CreateCredentialWithRetry(ctx context.Context, msg []byte, sig []byte, expectedNodeId common.Address, ot credentials.OperatorType) (*models.AuthenticatedCredential, error) {
 	s.m.Counter("create_credential_with_retry").Inc()
+
+	nodeID, err := s.validateSignedRequest(ctx, msg, sig, expectedNodeId, ot)
+	if err != nil {
+		s.m.Counter("create_credential_unrecoverable_error").Inc()
+		return nil, err
+	}
+
+	var cred *models.AuthenticatedCredential
+	var try int
 	for try = range dbTryDelayMs {
-		// Try to create the credential.
-		if cred, err = s.CreateCredential(msg, sig, expectedNodeId, ot); err == nil {
+		if cred, err = s.createCredentialForNode(ctx, nodeID, ot); err == nil {
 			break
 		}
 
-		// Check wether the error is recoverable.
-		var sqliteErr sqlite3.Error
-		// If the error is not a recoverable SQLite error, we can't recover.
-		if !errors.As(err, &sqliteErr) {
+		sqliteErr, ok := errors.AsType[sqlite3.Error](err)
+		if !ok {
 			s.m.Counter("create_credential_unrecoverable_error").Inc()
 			break
 		}
@@ -127,20 +130,26 @@ func (s *Service) CreateCredentialWithRetry(msg []byte, sig []byte, expectedNode
 			sqliteErr.Code != sqlite3.ErrConstraint {
 			break
 		}
+		if try == len(dbTryDelayMs)-1 {
+			break
+		}
 
-		// Retry after a delay.
 		sleepFor := dbTryDelayMs[try]
 		s.logger.Warn("Failed to issue credential. Retrying",
-			zap.Int("try", try),
+			zap.Int("try", try+1),
 			zap.Int("retryMs", sleepFor),
 			zap.Error(err),
 		)
-		time.Sleep(time.Duration(sleepFor) * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Duration(sleepFor) * time.Millisecond):
+		}
 	}
 
 	if err != nil {
 		s.logger.Warn("Failed to issue credential. Giving up.",
-			zap.Int("tries", try),
+			zap.Int("tries", try+1),
 			zap.Error(err))
 	}
 
@@ -149,21 +158,26 @@ func (s *Service) CreateCredentialWithRetry(msg []byte, sig []byte, expectedNode
 
 // Creates a new credential for a node. If a valid credential exists, it will be returned instead.
 // No retry logic is implemented, so it is up to the caller to retry if it does not succeed.
-func (s *Service) CreateCredential(msg []byte, sig []byte, expectedNodeId common.Address, ot credentials.OperatorType) (*models.AuthenticatedCredential, error) {
-	var err error
-
-	// Validate request
-	nodeID, err := s.validateSignedRequest(msg, sig, expectedNodeId, ot)
+func (s *Service) CreateCredential(ctx context.Context, msg []byte, sig []byte, expectedNodeId common.Address, ot credentials.OperatorType) (*models.AuthenticatedCredential, error) {
+	nodeID, err := s.validateSignedRequest(ctx, msg, sig, expectedNodeId, ot)
 	if err != nil {
 		return nil, err
 	}
+	return s.createCredentialForNode(ctx, nodeID, ot)
+}
 
+func (s *Service) createCredentialForNode(ctx context.Context, nodeID common.Address, ot credentials.OperatorType) (*models.AuthenticatedCredential, error) {
 	// Start a transaction to ensure that parallel requests do not create duplicate credentials.
-	tx, err := s.db.Begin()
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer rollback(tx)
+
+	// Re-check registry eligibility and bans inside the transaction across retries.
+	if err := s.checkNodeAuthorization(ctx, tx, &nodeID, ot); err != nil {
+		return nil, err
+	}
 
 	// Fetch the last credential and the number of credentials issued for this node in the current
 	// window. This is done to ensure that:
@@ -172,12 +186,20 @@ func (s *Service) CreateCredential(msg []byte, sig []byte, expectedNodeId common
 	now := time.Now()
 	// The timestamp of the first event in the current window.
 	currentWindowStart := now.Add(-credsQuotaWindow(ot)).Unix()
-	gcs := tx.Stmt(s.getCredEventsStmt)
+	gcs := tx.StmtContext(ctx, s.getCredEventsStmt)
 	defer gcs.Close()
-	row := gcs.QueryRow(nodeID.Bytes(), currentWindowStart, models.CredentialIssued, ot)
-	var credsCount, lastCredTimestamp int64
-	if err = row.Scan(&lastCredTimestamp, &credsCount); err != nil && err != sql.ErrNoRows {
+	row := gcs.QueryRowContext(ctx, nodeID.Bytes(), currentWindowStart, now.Unix(), models.CredentialIssued, ot)
+	var lastCredTimestamp, credsCount, futureCount int64
+	if err = row.Scan(&lastCredTimestamp, &credsCount, &futureCount); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
+	}
+	if futureCount > 0 {
+		s.logger.Error("Future credential event detected; refusing issuance",
+			zap.String("nodeID", nodeID.Hex()),
+			zap.Int64("futureCount", futureCount),
+			zap.String("operatorType", ot.String()),
+		)
+		return nil, errors.New("future credential event detected")
 	}
 
 	// Reissue the last credential if it's still valid, and
@@ -185,7 +207,7 @@ func (s *Service) CreateCredential(msg []byte, sig []byte, expectedNodeId common
 	//  * No more credentials can be issued in the current window.
 	created := time.Unix(lastCredTimestamp, 0)
 	expires := created.Add(AuthValidityWindow(ot))
-	if expires.After(now) && (expires.Sub(now) > credsMinValidityWindow || credsCount == credsQuota(ot)) {
+	if expires.After(now) && (expires.Sub(now) > credsMinValidityWindow || credsCount >= credsQuota(ot)) {
 		s.m.Counter("create_credential_recycled").Inc()
 		return s.cm.Create(created, nodeID.Bytes(), ot)
 	}
@@ -204,9 +226,9 @@ func (s *Service) CreateCredential(msg []byte, sig []byte, expectedNodeId common
 	}
 
 	// Store a "credential issued" event in the database.
-	acs := tx.Stmt(s.addCredEventStmt)
+	acs := tx.StmtContext(ctx, s.addCredEventStmt)
 	defer acs.Close()
-	_, err = acs.Exec(nodeID.Bytes(), now.Unix(), models.CredentialIssued, ot)
+	_, err = acs.ExecContext(ctx, nodeID.Bytes(), now.Unix(), models.CredentialIssued, ot)
 	if err != nil {
 		return nil, err
 	}
