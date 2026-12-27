@@ -88,7 +88,7 @@ func AuthValidityWindow(ot credentials.OperatorType) time.Duration {
 }
 
 func GetQuotaJSON(ot credentials.OperatorType) (json.RawMessage, error) {
-	quotaData := map[string]interface{}{
+	quotaData := map[string]any{
 		"count":              uint(credsQuota(ot)),
 		"window":             int64(credsQuotaWindow(ot).Seconds()),
 		"authValidityWindow": int64(AuthValidityWindow(ot).Seconds()),

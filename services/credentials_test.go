@@ -18,17 +18,17 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 )
 
-func createValidCredential(svc *Service, node *util.Wallet) (*credentials.AuthenticatedCredential, error) {
+func createValidCredential(ctx context.Context, svc *Service, node *util.Wallet) (*credentials.AuthenticatedCredential, error) {
 	var err error
 
 	// Create a credentials request.
 	var sig []byte
 	msg := []byte(fmt.Sprintf("Rescue Node %d", time.Now().Unix()))
 	if sig, err = node.Sign(msg); err != nil {
-		return nil, fmt.Errorf("Could not sign message: %v", err)
+		return nil, fmt.Errorf("Could not sign message: %w", err)
 	}
 	// Create credential.
-	cred, err := svc.CreateCredentialWithRetry(context.Background(), msg, sig, *node.Address, pb.OperatorType_OT_ROCKETPOOL)
+	cred, err := svc.CreateCredentialWithRetry(ctx, msg, sig, *node.Address, pb.OperatorType_OT_ROCKETPOOL)
 	if err != nil {
 		return nil, err
 	}
@@ -38,7 +38,7 @@ func createValidCredential(svc *Service, node *util.Wallet) (*credentials.Authen
 	}
 	// Check that the credential has a valid HMAC.
 	if _, err = svc.cm.Verify(cred); err != nil {
-		return nil, fmt.Errorf("Credential HMAC is invalid: %v", err)
+		return nil, fmt.Errorf("Credential HMAC is invalid: %w", err)
 	}
 	// Make sure the node ID matches the node address.
 	if !bytes.Equal(cred.Credential.NodeId, node.Address.Bytes()) {
@@ -74,7 +74,7 @@ func testCreateCredentialLifecycle(t *testing.T) {
 	}
 
 	// First node credential.
-	c0, err := createValidCredential(svc, node)
+	c0, err := createValidCredential(t.Context(), svc, node)
 	if err != nil {
 		t.Fatalf("Could not create credential: %v", err)
 	}
@@ -84,7 +84,7 @@ func testCreateCredentialLifecycle(t *testing.T) {
 	svc.nodes.Replace([]models.NodeID{*node.Address})
 	// Check that the credential c0 is reused, since it is still valid and
 	// within the minValidityWindow.
-	c0Reissued, err := createValidCredential(svc, node)
+	c0Reissued, err := createValidCredential(t.Context(), svc, node)
 	if err != nil {
 		t.Fatalf("Could not create credential: %v", err)
 	}
@@ -98,7 +98,7 @@ func testCreateCredentialLifecycle(t *testing.T) {
 	// to be created, even though the current one is still valid for a few days.
 	time.Sleep(2 * time.Second)
 	svc.nodes.Replace([]models.NodeID{*node.Address})
-	c1, err := createValidCredential(svc, node)
+	c1, err := createValidCredential(t.Context(), svc, node)
 	if err != nil {
 		t.Fatalf("Could not create credential: %v", err)
 	}
@@ -114,7 +114,7 @@ func testCreateCredentialLifecycle(t *testing.T) {
 	for i := 2; i < int(quotas[pb.OperatorType_OT_ROCKETPOOL].count); i++ {
 		time.Sleep(AuthValidityWindow(pb.OperatorType_OT_ROCKETPOOL))
 		svc.nodes.Replace([]models.NodeID{*node.Address})
-		cred, err := createValidCredential(svc, node)
+		cred, err := createValidCredential(t.Context(), svc, node)
 		if err != nil {
 			t.Fatalf("Could not create credential: %v", err)
 		}
@@ -130,7 +130,7 @@ func testCreateCredentialLifecycle(t *testing.T) {
 	// older than minValidityWindow, because we have exhausted credsQuota.
 	time.Sleep(AuthValidityWindow(pb.OperatorType_OT_ROCKETPOOL) - 1*time.Second)
 	svc.nodes.Replace([]models.NodeID{*node.Address})
-	cred, err := createValidCredential(svc, node)
+	cred, err := createValidCredential(t.Context(), svc, node)
 	if err != nil {
 		t.Fatalf("Could not create credential: %v", err)
 	}
@@ -143,7 +143,7 @@ func testCreateCredentialLifecycle(t *testing.T) {
 	// Make sure we cannot create more credentials.
 	time.Sleep(2 * time.Second)
 	svc.nodes.Replace([]models.NodeID{*node.Address})
-	_, err = createValidCredential(svc, node)
+	_, err = createValidCredential(t.Context(), svc, node)
 	if !errors.Is(err, &AuthorizationError{}) {
 		t.Fatalf("Expected AuthorizationError, got %v", err)
 	}
@@ -155,7 +155,7 @@ func testCreateCredentialLifecycle(t *testing.T) {
 	time.Sleep(time.Until(c0QuotaExpiry))
 
 	svc.nodes.Replace([]models.NodeID{*node.Address})
-	cred, err = createValidCredential(svc, node)
+	cred, err = createValidCredential(t.Context(), svc, node)
 	if err != nil {
 		t.Fatalf("Could not create credential: %v", err)
 	}
@@ -288,7 +288,7 @@ func TestCreateCredentialConcurrent(t *testing.T) {
 	numNodes := 10000
 	nodes := make([]*util.Wallet, numNodes)
 	nodeIDs := make([]models.NodeID, numNodes)
-	for i := 0; i < numNodes; i++ {
+	for i := range numNodes {
 		nodes[i], err = createTestNode(svc, false)
 		if err != nil {
 			t.Fatalf("Could not create node: %v", err)
@@ -299,42 +299,32 @@ func TestCreateCredentialConcurrent(t *testing.T) {
 
 	// Launch a few goroutines to create credentials concurrently.
 	var wg sync.WaitGroup
-	errChan := make(chan error, numNodes)
 	numGoRoutines := 10
 	credsPerGoRoutine := numNodes / numGoRoutines
 	createCreds := func(id int, t *testing.T, count int) {
 		// Calculate the range of nodes to create credentials for.
 		start := id * count
 		end := start + count
-		defer wg.Done()
 		for i := start; i < end; i++ {
 			msg := []byte(fmt.Sprintf("Rescue Node %d", time.Now().Unix()))
 			sig, err := nodes[i].Sign(msg)
 			if err != nil {
 				t.Errorf("Could not sign message: %v", err)
-				errChan <- err
 				return
 			}
 			_, err = svc.CreateCredentialWithRetry(t.Context(), msg, sig, *nodes[i].Address, pb.OperatorType_OT_ROCKETPOOL)
 			if err != nil {
 				t.Errorf("Could not create credential %d: %v", i, err)
-				errChan <- err
 				return
 			}
 		}
 	}
 
-	for id := 0; id < numGoRoutines; id++ {
-		wg.Add(1)
-		go createCreds(id, t, credsPerGoRoutine)
+	for id := range numGoRoutines {
+		wg.Go(func() { createCreds(id, t, credsPerGoRoutine) })
 	}
 
 	wg.Wait()
-
-	// Check for errors.
-	if len(errChan) > 0 {
-		t.Fatalf("Received errors: %d", len(errChan))
-	}
 }
 
 func TestGetQuotaJson(t *testing.T) {
@@ -345,7 +335,7 @@ func TestGetQuotaJson(t *testing.T) {
 	}
 
 	// Unmarshall raw message to check values
-	var quota map[string]interface{}
+	var quota map[string]any
 	if err := json.Unmarshal(quotaJson, &quota); err != nil {
 		t.Fatalf("Error unmarshalling quota json: %v", err)
 	}
