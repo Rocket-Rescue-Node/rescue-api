@@ -12,18 +12,18 @@ import (
 	"github.com/Rocket-Rescue-Node/rescue-api/util"
 )
 
-func getOperatorInfo(svc *Service, node *util.Wallet) (*OperatorInfo, error) {
+func getOperatorInfo(ctx context.Context, svc *Service, node *util.Wallet) (*OperatorInfo, error) {
 	var err error
 
 	// Generate message
 	var sig []byte
 	msg := []byte(fmt.Sprintf("Rescue Node %d", time.Now().Unix()))
 	if sig, err = node.Sign(msg); err != nil {
-		return nil, fmt.Errorf("Could not sign message: %v", err)
+		return nil, fmt.Errorf("Could not sign message: %w", err)
 	}
 
 	// Get operator info
-	info, err := svc.GetOperatorInfo(context.Background(), msg, sig, *node.Address, pb.OperatorType_OT_ROCKETPOOL)
+	info, err := svc.GetOperatorInfo(ctx, msg, sig, *node.Address, pb.OperatorType_OT_ROCKETPOOL)
 	if err != nil {
 		return nil, err
 	}
@@ -55,7 +55,7 @@ func testGetOperatorInfo(t *testing.T) {
 	}
 
 	// Test operator info without cred events
-	i0, err := getOperatorInfo(svc, node)
+	i0, err := getOperatorInfo(t.Context(), svc, node)
 	if err != nil {
 		t.Fatalf("Could not get operator info: %v", err)
 	}
@@ -65,12 +65,12 @@ func testGetOperatorInfo(t *testing.T) {
 	}
 
 	// Create first node credential and test for matching cred event
-	c1, err := createValidCredential(svc, node)
+	c1, err := createValidCredential(t.Context(), svc, node)
 	if err != nil {
 		t.Fatalf("Could not create credential: %v", err)
 	}
 
-	i1, err := getOperatorInfo(svc, node)
+	i1, err := getOperatorInfo(t.Context(), svc, node)
 	if err != nil {
 		t.Fatalf("Could not get operator info: %v", err)
 	}
@@ -88,7 +88,7 @@ func testGetOperatorInfo(t *testing.T) {
 	// Make sure that the node registry is considered up-to-date.
 	svc.nodes.Replace([]models.NodeID{*node.Address})
 	// Check that the reissued credential matches expected values
-	c1Reissued, err := createValidCredential(svc, node)
+	c1Reissued, err := createValidCredential(t.Context(), svc, node)
 	if err != nil {
 		t.Fatalf("Could not create credential: %v", err)
 	}
@@ -103,11 +103,11 @@ func testGetOperatorInfo(t *testing.T) {
 	for i := 1; i < int(quotas[pb.OperatorType_OT_ROCKETPOOL].count); i++ {
 		time.Sleep(AuthValidityWindow(pb.OperatorType_OT_ROCKETPOOL))
 		svc.nodes.Replace([]models.NodeID{*node.Address})
-		_, err = createValidCredential(svc, node)
+		_, err = createValidCredential(t.Context(), svc, node)
 		if err != nil {
 			t.Fatalf("Could not create credential: %v", err)
 		}
-		info, err := getOperatorInfo(svc, node)
+		info, err := getOperatorInfo(t.Context(), svc, node)
 		if err != nil {
 			t.Fatalf("Could not get operator info: %v", err)
 		}
@@ -130,7 +130,7 @@ func testGetOperatorInfo(t *testing.T) {
 	i2InfoQuotaExpiry := time.Unix(i2.CredentialEvents[len(i2.CredentialEvents)-1], 0).Add(quotas[pb.OperatorType_OT_ROCKETPOOL].window)
 	time.Sleep(time.Until(i2InfoQuotaExpiry))
 	svc.nodes.Replace([]models.NodeID{*node.Address})
-	i3, err := getOperatorInfo(svc, node)
+	i3, err := getOperatorInfo(t.Context(), svc, node)
 	if err != nil {
 		t.Fatalf("Could not get operator info: %v", err)
 	}

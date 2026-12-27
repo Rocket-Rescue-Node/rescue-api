@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -31,10 +32,8 @@ func checkURL(data string, allowedSchemes ...string) error {
 	}
 
 	// Check scheme
-	for _, scheme := range allowedSchemes {
-		if url.Scheme == scheme {
-			return nil
-		}
+	if slices.Contains(allowedSchemes, url.Scheme) {
+		return nil
 	}
 	return errors.New("invalid URL scheme")
 }
@@ -69,7 +68,7 @@ Use 'dd if=/dev/urandom bs=4 count=8 | base64' if you need to generate a new sec
 	}
 
 	if _, _, err := net.SplitHostPort(*proxyAPIAddr); err != nil {
-		return config{}, fmt.Errorf("invalid -rescue-proxy-api-addr argument: %v", err)
+		return config{}, fmt.Errorf("invalid -rescue-proxy-api-addr argument: %w", err)
 	}
 
 	// Check that CORS allowed origins are valid.
@@ -77,7 +76,7 @@ Use 'dd if=/dev/urandom bs=4 count=8 | base64' if you need to generate a new sec
 	if *allowedOrigins != "*" {
 		for _, origin := range origins {
 			if err := checkURL(origin, "http", "https"); err != nil {
-				return config{}, fmt.Errorf("invalid -allowed-origins argument: %v", err)
+				return config{}, fmt.Errorf("invalid -allowed-origins argument: %w", err)
 			}
 		}
 	}

@@ -2,6 +2,23 @@ version: "2"
 run:
   go: "1.27"
 linters:
+  enable:
+    - bodyclose
+    - copyloopvar
+    - errorlint
+    - exptostd
+    - fatcontext
+    - mirror
+    - modernize
+    - nilerr
+    - sqlclosecheck
+    - unconvert
+    - usestdlibvars
+    - usetesting
+  settings:
+    usetesting:
+      context-background: true
+      context-todo: true
   exclusions:
     generated: lax
     presets:

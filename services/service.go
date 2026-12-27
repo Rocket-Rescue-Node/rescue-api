@@ -434,14 +434,16 @@ func (s *Service) isWithdrawalAddress(nodeID *models.NodeID) bool {
 // isNodeAuthorized checks if a Node is authorized to access a Resource.
 // If tx is non-nil, the query runs inside that transaction.
 func (s *Service) isNodeAuthorized(ctx context.Context, tx *sql.Tx, nodeID *models.NodeID, svc authz.Resource) (bool, error) {
-	stmt := s.isNodeAuthorizedStmt
+	var row *sql.Row
 	if tx != nil {
-		txStmt := tx.StmtContext(ctx, stmt)
-		defer txStmt.Close()
-		stmt = txStmt
+		stmt := tx.StmtContext(ctx, s.isNodeAuthorizedStmt)
+		defer stmt.Close()
+		row = stmt.QueryRowContext(ctx, nodeID.Bytes(), svc, authz.Deny)
+	} else {
+		row = s.isNodeAuthorizedStmt.QueryRowContext(ctx, nodeID.Bytes(), svc, authz.Deny)
 	}
 	var denied bool
-	if err := stmt.QueryRowContext(ctx, nodeID.Bytes(), svc, authz.Deny).Scan(&denied); err != nil {
+	if err := row.Scan(&denied); err != nil {
 		s.logger.Error("Failed to query database", zap.Error(err))
 		return false, err
 	}
